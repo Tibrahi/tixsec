@@ -19,12 +19,19 @@ This assessment is Linux-first. No capability is considered operational beyond i
 | Monitoring-gap reporting | Collector status and health snapshot | Implemented and tested |
 | Native systemd D-Bus protocol | Rust `UnixStream` | Implemented; isolated and read-only real bus tests passed |
 | Native service definition | systemd unit file | Implemented; root installation pending |
+| Stable process-instance tracking | `/proc/sys/kernel/random/boot_id`, `/proc/<pid>/stat` | Implemented and tested |
+| PID-reuse detection | PID + kernel start-time ticks + boot identity | Implemented and tested |
+| Historical parent-child evidence | `/proc` snapshots + persistent process lifecycle events | Implemented for snapshot visibility |
+| Process-connector feasibility probe | Native AF_NETLINK/NETLINK_CONNECTOR socket probe | Implemented; current non-root session cannot open socket |
+| Protected-file integrity monitoring | Metadata + streaming SHA-256 + configured paths | Implemented and tested |
+| Native file change events | Linux inotify | Implemented and tested |
+| File history persistence | Unified event store | Implemented and tested |
 
 ## B. Current capability limitations
 
 | Capability | Limitation |
 |---|---|
-| Process collection | Snapshot-based; short-lived creation/termination can be missed until Phase 6 |
+| Process collection | Snapshot-based; stable instances and PID reuse are handled, but short-lived creation/termination can be missed until connector ingestion is active |
 | Network collection | Snapshot-based; short-lived connections can be missed until Phase 8 |
 | Network process attribution | Socket inode to process mapping is not implemented |
 | Authentication | Source availability is probed, but authentication events are not parsed until Phase 5 |
@@ -39,7 +46,7 @@ This assessment is Linux-first. No capability is considered operational beyond i
 | Capability | Candidate native interface | Feasibility and limitation |
 |---|---|---|
 | Authentication observation | Linux audit or supported authentication logs | Distribution and permission differences must be reported as gaps |
-| Process lifecycle events | Linux task APIs or higher-resolution native interfaces | Required to reduce snapshot gaps |
+| Process lifecycle events | Linux process-connector netlink (`CONFIG_PROC_EVENTS=y`) | Correct solution identified; privileged ingestion and validation remain pending |
 | File integrity | Protected-path metadata/content inspection, inotify-style APIs, or Linux audit | Process attribution is not guaranteed |
 | Network policy | `/proc/net/*`, netlink, native policy interfaces | Enforcement requires explicit authorization and verification |
 | Deterministic rules | Rust-native rules and scenarios | Feasible without crates |

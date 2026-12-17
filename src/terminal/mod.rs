@@ -26,6 +26,9 @@ Usage:
   tixsec events status
   tixsec events verify
   tixsec events tail <count>
+  tixsec file history <count>
+  tixsec process history <count>
+  tixsec process ancestry <identity>
   tixsec auth history <count>
   tixsec auth investigate [threshold]
   tixsec service unit-preview
@@ -95,6 +98,37 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             ensure_installed(&mut application)?;
             let paths = application.paths().clone();
             SentinelEngine::run(paths)?;
+            0
+        }
+        "file" if arguments.len() == 3 && arguments[1] == "history" => {
+            let count = arguments[2].parse::<usize>().map_err(|_| {
+                Error::invalid_argument("file history count must be a positive integer")
+            })?;
+            if count == 0 || count > 1000 {
+                return Err(Error::invalid_argument(
+                    "file history count must be between 1 and 1000",
+                ));
+            }
+            print_file_history(count)?;
+            0
+        }
+        "process" if arguments.len() == 3 && arguments[1] == "history" => {
+            let count = arguments[2].parse::<usize>().map_err(|_| {
+                Error::invalid_argument("process history count must be a positive integer")
+            })?;
+            if count == 0 || count > 1000 {
+                return Err(Error::invalid_argument(
+                    "process history count must be between 1 and 1000",
+                ));
+            }
+            print_process_history(count)?;
+            0
+        }
+        "process" if arguments.len() == 3 && arguments[1] == "ancestry" => {
+            if arguments[2].trim().is_empty() || arguments[2].len() > 512 {
+                return Err(Error::invalid_argument("process identity is invalid"));
+            }
+            print_process_ancestry(arguments[2].as_str())?;
             0
         }
         "auth" if arguments.len() == 3 && arguments[1] == "history" => {
@@ -318,6 +352,93 @@ fn print_collectors(status: &crate::core::sentinel::SentinelStatus) {
             println!("  - {gap}");
         }
     }
+}
+
+fn print_file_history(count: usize) -> Result<()> {
+    let application = Application::new()?;
+    let store = EventStore::open(&application.paths().events)?;
+    let records = store.read_all()?;
+    let file_events = records
+        .into_iter()
+        .filter(|record| record.category == "file_integrity")
+        .collect::<Vec<_>>();
+    if file_events.is_empty() {
+        println!("No persisted protected-file events.");
+        return Ok(());
+    }
+    for record in file_events.iter().rev().take(count).rev() {
+        print!("{}", render_event_summary(record));
+        println!("  Original: {}", record.original);
+    }
+    Ok(())
+}
+
+fn print_process_history(count: usize) -> Result<()> {
+    let application = Application::new()?;
+    let store = EventStore::open(&application.paths().events)?;
+    let records = store.read_all()?;
+    let process_events = records
+        .into_iter()
+        .filter(|record| record.category == "process_lifecycle")
+        .collect::<Vec<_>>();
+    if process_events.is_empty() {
+        println!("No persisted process lifecycle events.");
+        return Ok(());
+    }
+    for record in process_events.iter().rev().take(count).rev() {
+        print!("{}", render_event_summary(record));
+        println!("  Original: {}", record.original);
+    }
+    Ok(())
+}
+
+fn print_process_ancestry(identity: &str) -> Result<()> {
+    let application = Application::new()?;
+    let store = EventStore::open(&application.paths().events)?;
+    let records = store.read_all()?;
+    let mut current = identity.to_owned();
+    let mut chain = Vec::new();
+    for _ in 0..64 {
+        let relationship = records
+            .iter()
+            .filter(|record| {
+                record.category == "process_lifecycle"
+                    && record.operation == "process_parent_relationship"
+                    && record.process == current
+            })
+            .last();
+        let Some(relationship) = relationship else {
+            break;
+        };
+        let parent = relationship
+            .original
+            .split_once("parent_instance=")
+            .and_then(|(_, rest)| rest.split(';').next())
+            .map(str::trim)
+            .unwrap_or("unavailable")
+            .to_owned();
+        chain.push((
+            current.clone(),
+            relationship.quality.clone(),
+            parent.clone(),
+        ));
+        if parent == "unavailable" {
+            break;
+        }
+        current = parent;
+    }
+    if chain.is_empty() {
+        println!("No observed ancestry evidence for the requested process instance.");
+        return Ok(());
+    }
+    println!("Observed ancestry (newest to oldest):");
+    for (child, quality, parent) in chain {
+        println!("  {child}");
+        println!("    parent: {parent}");
+        println!("    evidence quality: {quality}");
+    }
+    println!("Note: ancestry stops where observed parent-instance evidence is unavailable.");
+    Ok(())
 }
 
 fn print_authentication_history(count: usize) -> Result<()> {

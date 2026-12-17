@@ -1,4 +1,6 @@
 use crate::core::error::{Error, Result};
+use crate::core::events::EventInput;
+use crate::core::file_monitor::FileCollector;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -159,6 +161,7 @@ pub struct ObservationBatch {
     #[allow(dead_code)]
     pub network: Vec<NetworkObservation>,
     pub authentication: Vec<AuthenticationObservation>,
+    pub file_events: Vec<EventInput>,
     pub collectors: Vec<CollectorStatus>,
 }
 
@@ -175,6 +178,7 @@ pub struct CollectorSet {
     process: ProcessCollector,
     network: NetworkCollector,
     authentication: AuthenticationSourceProbe,
+    file: FileCollector,
 }
 
 impl CollectorSet {
@@ -195,6 +199,7 @@ impl CollectorSet {
                     (PathBuf::from("/var/log/btmp"), true),
                 ],
             ),
+            file: FileCollector::new(crate::core::config::Config::default().protected_paths),
         }
     }
 
@@ -209,19 +214,31 @@ impl CollectorSet {
             process: ProcessCollector::new(process_root),
             network: NetworkCollector::new(tcp_path, tcp6_path),
             authentication: AuthenticationSourceProbe::new(authentication_paths),
+            file: FileCollector::new(Vec::new()),
         }
     }
 
-    pub fn collect(&mut self) -> ObservationBatch {
+    pub fn collect(&mut self, now: u64) -> ObservationBatch {
         let (processes, process_status) = self.process.collect();
         let (network, network_status) = self.network.collect();
         let (authentication, authentication_status) = self.authentication.collect();
+        let (file_events, file_status) = self.file.collect(now);
         ObservationBatch {
             processes,
             network,
             authentication,
-            collectors: vec![process_status, network_status, authentication_status],
+            file_events,
+            collectors: vec![
+                process_status,
+                network_status,
+                authentication_status,
+                file_status,
+            ],
         }
+    }
+
+    pub fn update_file_targets(&mut self, targets: &[PathBuf]) {
+        self.file.update_targets(targets);
     }
 }
 
@@ -283,7 +300,7 @@ impl ProcessCollector {
             CollectorState::Operational
         };
         let mut process_gaps = vec![
-            "process observation is snapshot-based; short-lived process creation and termination can be missed until Phase 6"
+            "process observation is snapshot-based; short-lived process creation and termination can be missed until event-driven connector ingestion is active"
                 .to_owned(),
         ];
         if observations.is_empty() {
@@ -1137,7 +1154,7 @@ mod tests {
             root.join("missing-tcp6"),
             vec![root.join("missing-auth.log")],
         );
-        let batch = collector_set.collect();
+        let batch = collector_set.collect(100);
         assert_eq!(batch.processes.len(), 1);
         assert_eq!(batch.processes[0].pid, 1);
         assert_eq!(batch.processes[0].effective_uid, Some(1000));

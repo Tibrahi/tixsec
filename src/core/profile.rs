@@ -284,8 +284,8 @@ fn monitoring_capabilities() -> Vec<Capability> {
             phase: 6,
         },
         Capability {
-            name: "file integrity monitoring",
-            implemented: false,
+            name: "protected file integrity monitoring",
+            implemented: true,
             phase: 7,
         },
         Capability {

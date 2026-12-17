@@ -61,7 +61,19 @@ Implemented unified event records, stable IDs, SHA-256 per-record integrity, app
 
 Implemented real `sshd` log parsing, native `wtmp`/`btmp` record parsing, persistent tailing, authentication event persistence, and deterministic repeated-failure investigation. Other authentication services and syslog year normalization remain limitations.
 
-## Phases 6–8 — Security observation
+## Phase 6 — Process lifecycle monitoring
+
+**Status: complete for snapshot-based process-instance tracking**
+
+Implemented stable boot/PID/start-time identity, PID-reuse detection, lifecycle observations, parent-child evidence, historical process investigation, and a native process-connector feasibility probe. Event-driven connector ingestion remains pending.
+
+## Phase 7 — File origin, history, and integrity tracking
+
+**Status: complete for configured protected paths**
+
+Implemented metadata and streaming SHA-256 observations, native inotify event capture, persistent history, protected-path configuration, and explicit permission/overflow gaps. Process attribution is not claimed.
+
+## Phase 8 — Network observation and policy evaluation
 
 **Status: not started**
 

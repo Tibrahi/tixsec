@@ -222,6 +222,7 @@ impl Application {
             observation_subsystem_status(installed, sentinel),
             event_subsystem_status(installed, sentinel),
             authentication_subsystem_status(installed, sentinel),
+            file_integrity_subsystem_status(installed, sentinel),
             SubsystemStatus {
                 name: "forensic-evidence",
                 state: SubsystemState::NotImplemented,
@@ -338,6 +339,32 @@ fn authentication_subsystem_status(installed: bool, sentinel: &SentinelStatus) -
             name: "authentication-monitoring",
             state: SubsystemState::Unavailable,
             detail: "No readable authentication log source is available",
+        },
+    }
+}
+
+fn file_integrity_subsystem_status(installed: bool, sentinel: &SentinelStatus) -> SubsystemStatus {
+    if !installed || !sentinel.running {
+        return SubsystemStatus {
+            name: "file-integrity",
+            state: SubsystemState::Unavailable,
+            detail: "Protected-file monitoring runs only while SENTINEL is active",
+        };
+    }
+    match sentinel.collectors.iter().find(|collector| collector.id == "file") {
+        Some(collector) if collector.state != CollectorState::Unavailable => SubsystemStatus {
+            name: "file-integrity",
+            state: if collector.state == CollectorState::Operational {
+                SubsystemState::Operational
+            } else {
+                SubsystemState::Degraded
+            },
+            detail: "Configured protected paths are observed with metadata, SHA-256, and native inotify where available",
+        },
+        _ => SubsystemStatus {
+            name: "file-integrity",
+            state: SubsystemState::Unavailable,
+            detail: "No protected file path is currently observable",
         },
     }
 }

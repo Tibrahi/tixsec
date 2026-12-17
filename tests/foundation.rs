@@ -343,11 +343,12 @@ fn sentinel_starts_independently_reports_degraded_and_stops_cleanly() {
     );
     assert_success(
         &state,
-        &["events", "tail", "30"],
+        &["events", "tail", "100"],
         &[
             "Event:",
-            "Category: process_snapshot",
-            "Quality: snapshot_no_kernel_timestamp",
+            "Category: process_lifecycle",
+            "Operation: process_discovered",
+            "Quality: snapshot_discovery_not_creation_time",
         ],
     );
     let event_path = state.path.join("events/events.log");
@@ -539,6 +540,102 @@ fn corrupted_event_store_is_detected_by_terminal_verification() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("event store verification failed"));
+}
+
+#[test]
+fn real_protected_file_changes_are_detected_and_persisted() {
+    let state = TemporaryState::new("file-integrity");
+    assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
+    let protected = state.path.join("protected.conf");
+    fs::write(&protected, b"initial").expect("test file must be written");
+    let config_path = state.path.join("config/settings.conf");
+    let configured = fs::read_to_string(&config_path)
+        .expect("configuration must be readable")
+        .replace("health_check_interval_ms = 1000", "health_check_interval_ms = 50")
+        .replace(
+            "protected_paths = /etc/passwd,/etc/shadow,/etc/sudoers,/etc/ssh/sshd_config,/etc/systemd/system",
+            &format!("protected_paths = {}", protected.display()),
+        );
+    fs::write(&config_path, configured).expect("test must configure protected path");
+    assert_success(
+        &state,
+        &["sentinel", "start"],
+        &[
+            "SENTINEL started and verified.",
+            "Protection state: DEGRADED",
+        ],
+    );
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    fs::write(&protected, b"changed").expect("test must change protected file");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_success(
+        &state,
+        &["sentinel", "stop"],
+        &["SENTINEL controlled shutdown verified."],
+    );
+    let events = fs::read_to_string(state.path.join("events/events.log"))
+        .expect("event store must be readable");
+    assert!(events.contains("file_baseline_discovered"));
+    assert!(events.contains("file_content_changed"));
+    assert!(events.contains("native_inotify_kernel_event"));
+    assert!(events.contains("sha256"));
+    assert_success(
+        &state,
+        &["file", "history", "10"],
+        &["Category: file_integrity"],
+    );
+}
+
+#[test]
+fn real_process_lifecycle_changes_are_persisted_with_stable_identity() {
+    let state = TemporaryState::new("process-lifecycle");
+    assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
+    let config_path = state.path.join("config/settings.conf");
+    let fast = fs::read_to_string(&config_path)
+        .expect("configuration must be readable")
+        .replace(
+            "health_check_interval_ms = 1000",
+            "health_check_interval_ms = 50",
+        );
+    fs::write(&config_path, fast).expect("test must write fast health interval");
+    assert_success(
+        &state,
+        &["sentinel", "start"],
+        &[
+            "SENTINEL started and verified.",
+            "Protection state: DEGRADED",
+        ],
+    );
+    let mut short_lived = std::process::Command::new("/bin/sleep")
+        .arg("0.15")
+        .spawn()
+        .expect("test must spawn a real process");
+    short_lived.wait().expect("test process must exit");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_success(
+        &state,
+        &["sentinel", "stop"],
+        &["SENTINEL controlled shutdown verified."],
+    );
+    let events = fs::read_to_string(state.path.join("events/events.log"))
+        .expect("event store must be readable");
+    assert!(
+        events.contains("process_started_observed"),
+        "real process appearance must be observed"
+    );
+    assert!(
+        events.contains("process_not_observed"),
+        "real process disappearance must be observed without claiming termination proof"
+    );
+    assert!(
+        events.contains("boot:") && events.contains("/start:"),
+        "process events must use boot and kernel start-time identity"
+    );
+    assert_success(
+        &state,
+        &["process", "history", "10"],
+        &["Category: process_lifecycle"],
+    );
 }
 
 #[test]

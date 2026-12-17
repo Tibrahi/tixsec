@@ -3,8 +3,8 @@ use crate::core::error::{Error, Result};
 use crate::core::events::{EventInput, EventStore};
 use crate::core::observation::{
     AuthenticationObservation, CollectorSet, CollectorStatus, NetworkObservation, ObservationBatch,
-    ProcessObservation,
 };
+use crate::core::process_monitor::{probe_process_event_source, ProcessTracker};
 use crate::core::profile::MachineProfile;
 use crate::core::storage::{
     current_effective_uid, read_optional_text, state_owner_uid, write_private_atomic, StatePaths,
@@ -209,7 +209,7 @@ pub struct SentinelEngine {
     monitoring_gaps: Vec<String>,
     observation_engine: CollectorSet,
     event_store: Option<EventStore>,
-    previous_process_fingerprints: HashSet<String>,
+    process_tracker: ProcessTracker,
     previous_network_fingerprints: HashSet<String>,
 }
 
@@ -234,7 +234,10 @@ impl SentinelEngine {
             monitoring_gaps: Vec::new(),
             observation_engine: CollectorSet::system_default(),
             event_store: None,
-            previous_process_fingerprints: HashSet::new(),
+            process_tracker: match ProcessTracker::new() {
+                Ok(tracker) => tracker,
+                Err(error) => return Err(Error::lifecycle(error)),
+            },
             previous_network_fingerprints: HashSet::new(),
         };
         engine.write_pid_record()?;
@@ -253,11 +256,15 @@ impl SentinelEngine {
                 return engine.fail(format!("event store validation failed: {error}"));
             }
         }
-        let initial_observations = engine.observation_engine.collect();
+        engine
+            .observation_engine
+            .update_file_targets(&config.protected_paths);
+        let initial_observations = engine.observation_engine.collect(unix_now()?);
+        engine.monitoring_gaps = initial_observations.monitoring_gaps();
+        engine.apply_process_event_source_gap();
         if let Err(error) = engine.persist_observations(&initial_observations) {
             return engine.fail(format!("event persistence failed: {error}"));
         }
-        engine.monitoring_gaps = initial_observations.monitoring_gaps();
         engine.collectors = initial_observations.collectors;
         engine.state = "DEGRADED";
         clear_failure_record(&engine.paths)?;
@@ -303,9 +310,12 @@ impl SentinelEngine {
         let config = Config::load(&self.paths.config)?;
         config.validate()?;
         MachineProfile::load(&self.paths.profile)?;
-        let observations = self.observation_engine.collect();
-        self.persist_observations(&observations)?;
+        self.observation_engine
+            .update_file_targets(&config.protected_paths);
+        let observations = self.observation_engine.collect(unix_now()?);
         self.monitoring_gaps = observations.monitoring_gaps();
+        self.apply_process_event_source_gap();
+        self.persist_observations(&observations)?;
         self.collectors = observations.collectors;
         if self.state != "DEGRADED" {
             return Err(Error::lifecycle(
@@ -315,37 +325,28 @@ impl SentinelEngine {
         Ok(())
     }
 
+    fn apply_process_event_source_gap(&mut self) {
+        let probe = probe_process_event_source();
+        self.monitoring_gaps.push(format!(
+            "process event-source probe: kernel_connector_supported={} socket_available={}; {}",
+            probe.kernel_connector_supported, probe.socket_available, probe.detail
+        ));
+    }
+
     fn persist_observations(&mut self, batch: &ObservationBatch) -> Result<()> {
         let now = unix_now()?;
-        let current_processes = batch
-            .processes
-            .iter()
-            .map(process_fingerprint)
-            .collect::<HashSet<_>>();
         let current_network = batch
             .network
             .iter()
             .map(network_fingerprint)
             .collect::<HashSet<_>>();
 
-        for observation in &batch.processes {
-            let fingerprint = process_fingerprint(observation);
-            if !self.previous_process_fingerprints.contains(&fingerprint) {
-                self.append_event(process_event(observation, now))?;
-            }
+        for event in self.process_tracker.ingest_snapshot(&batch.processes, now) {
+            self.append_event(event)?;
         }
-        let missing_processes = self
-            .previous_process_fingerprints
-            .difference(&current_processes)
-            .cloned()
-            .collect::<Vec<_>>();
-        for fingerprint in missing_processes {
-            self.append_event(absence_event(
-                "process_snapshot_absence",
-                "/proc",
-                &fingerprint,
-                now,
-            ))?;
+
+        for event in &batch.file_events {
+            self.append_event(event.clone())?;
         }
 
         for observation in &batch.network {
@@ -394,7 +395,6 @@ impl SentinelEngine {
             original: health_original,
         })?;
 
-        self.previous_process_fingerprints = current_processes;
         self.previous_network_fingerprints = current_network;
         Ok(())
     }
@@ -693,20 +693,6 @@ impl SentinelSupervisor {
     }
 }
 
-fn process_fingerprint(observation: &ProcessObservation) -> String {
-    format!(
-        "pid:{}/start:{}/state:{}/uid:{}/exe:{}",
-        observation.pid,
-        observation.start_time_ticks,
-        observation.state,
-        observation
-            .effective_uid
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "unavailable".to_owned()),
-        observation.executable.as_deref().unwrap_or("unavailable")
-    )
-}
-
 fn network_fingerprint(observation: &NetworkObservation) -> String {
     format!(
         "{}:{}:{}->{}:{}/state:{}/uid:{}/inode:{}",
@@ -725,31 +711,6 @@ fn network_fingerprint(observation: &NetworkObservation) -> String {
             .map(|value| value.to_string())
             .unwrap_or_else(|| "unavailable".to_owned())
     )
-}
-
-fn process_event(observation: &ProcessObservation, now: u64) -> EventInput {
-    EventInput {
-        category: "process_snapshot".to_owned(),
-        source: "/proc".to_owned(),
-        observed_unix: now,
-        collected_unix: now,
-        quality: "snapshot_no_kernel_timestamp".to_owned(),
-        actor: observation
-            .effective_uid
-            .map(|value| format!("uid:{value}"))
-            .unwrap_or_else(|| "unavailable".to_owned()),
-        process: format!(
-            "pid:{}/start:{}",
-            observation.pid, observation.start_time_ticks
-        ),
-        resource: observation
-            .executable
-            .clone()
-            .unwrap_or_else(|| "unavailable".to_owned()),
-        operation: "snapshot_observed".to_owned(),
-        result: "observed".to_owned(),
-        original: observation.raw.clone(),
-    }
 }
 
 fn network_event(observation: &NetworkObservation, now: u64) -> EventInput {

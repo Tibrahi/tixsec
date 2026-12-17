@@ -161,3 +161,10 @@ Records are appended to `events/events.log` with mode `0600`. Every record is fl
 OpenSSH `sshd` lines from `/var/log/auth.log` or `/var/log/secure` are tailed using persistent offsets. Supported observations include failed password, invalid user, accepted password, and accepted publickey. Authentication events are persisted and can be investigated by threshold and a 300-second sliding window.
 
 Syslog timestamps without a year are not fabricated: collected time is used and the record quality is explicitly `syslog_time_not_normalized`. Account names and source addresses are never presented as human identity.
+
+
+## 9. Process lifecycle monitoring
+
+Process instances are identified by boot ID, PID, and kernel start-time ticks. Snapshot comparison records discovery, appearance, absence, identity change, attribute change, and parent relationships. Absence is never mislabeled as termination proof.
+
+The kernel supports Linux process-connector events, but the current non-root session cannot open the connector socket. TIXSEC reports this as a monitoring gap and continues using `/proc` snapshots until privileged connector ingestion is implemented and validated.

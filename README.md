@@ -10,6 +10,8 @@ Current status:
 - **Phase 3 complete as initial collector layer:** real Linux process/network snapshot collectors and explicit monitoring gaps.
 - **Phase 4 complete:** SHA-256-verified append-oriented event storage, restart recovery, and corruption detection.
 - **Phase 5 complete for supported Linux authentication sources:** OpenSSH `sshd` logs plus native `wtmp`/`btmp` records, persistent tailing, and evidence-based repeated-failure investigation.
+- **Phase 6 complete for snapshot-based process lifecycle tracking:** stable process-instance identity, PID-reuse detection, parent-child evidence, and historical process investigation. Event-driven process-connector ingestion remains an explicit gap.
+- **Phase 7 complete for protected-file integrity:** configurable protected paths, metadata and streaming SHA-256 observations, native inotify events, and persistent file history.
 
 TIXSEC does **not** yet persist events, detect threats, preserve forensic evidence, enforce restrictions, or provide a dashboard. Protection therefore remains `DEGRADED`, never `ACTIVE`.
 
@@ -46,6 +48,9 @@ cargo test -- --ignored   # local Unix socket / systemd-dependent tests where pe
 ./target/release/tixsec events status
 ./target/release/tixsec events verify
 ./target/release/tixsec events tail 10
+./target/release/tixsec file history 20
+./target/release/tixsec process history 20
+./target/release/tixsec process ancestry <identity>
 ./target/release/tixsec auth history 20
 ./target/release/tixsec auth investigate 3
 ./target/release/tixsec service unit-preview
@@ -68,3 +73,6 @@ sudo ./target/release/tixsec service uninstall
 - [Phase 3 engineering report](docs/phase-03-report.md)
 - [Phase 4 engineering report](docs/phase-04-report.md)
 - [Phase 5 engineering report](docs/phase-05-report.md)
+- [Process monitoring design](docs/process-monitoring.md)
+- [Phase 6 engineering report](docs/phase-06-report.md)
+- [Phase 7 engineering report](docs/phase-07-report.md)
