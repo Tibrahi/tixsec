@@ -1,6 +1,8 @@
 use crate::core::config::Config;
 use crate::core::error::{Error, Result};
+use crate::core::observation::CollectorState;
 use crate::core::profile::{AdministratorProfile, MachineProfile};
+use crate::core::sentinel::{sentinel_subsystem_status, SentinelStatus, SentinelSupervisor};
 use crate::core::storage::{write_private_atomic as write_snapshot, StatePaths};
 use crate::core::subsystem::{SubsystemState, SubsystemStatus};
 use std::fmt;
@@ -49,6 +51,8 @@ pub struct SystemStatus {
     pub product_version: &'static str,
     pub subsystems: Vec<SubsystemStatus>,
     pub snapshot_unix: u64,
+    pub sentinel: SentinelStatus,
+    pub issues: Vec<String>,
 }
 
 pub struct Application {
@@ -78,6 +82,11 @@ impl Application {
                 "foundation lifecycle is already initialized",
             ));
         }
+        if SentinelSupervisor::observe(&self.paths)?.running {
+            return Err(Error::lifecycle(
+                "cannot reinitialize TIXSEC while SENTINEL is running",
+            ));
+        }
         self.state = ProtectionState::Initializing;
         let initialization = (|| -> Result<()> {
             self.paths.ensure_root()?;
@@ -99,24 +108,60 @@ impl Application {
     }
 
     pub fn status(&mut self) -> Result<SystemStatus> {
+        let sentinel = SentinelSupervisor::observe(&self.paths)?;
         if !self.paths.installed() {
             return Ok(SystemStatus {
                 installed: false,
                 state: ProtectionState::Stopped,
                 product_version: crate::core::profile::PRODUCT_VERSION,
-                subsystems: self.subsystems(false),
+                subsystems: self.subsystems(false, &sentinel, true),
                 snapshot_unix: unix_now()?,
+                sentinel,
+                issues: Vec::new(),
             });
         }
-        let config = Config::load(&self.paths.config)?;
-        self.config = Some(config);
-        self.profile = Some(MachineProfile::load(&self.paths.profile)?);
+        let mut issues = Vec::new();
+        let config_ok = match Config::load(&self.paths.config) {
+            Ok(config) => {
+                self.config = Some(config);
+                true
+            }
+            Err(error) => {
+                issues.push(format!("configuration validation failed: {error}"));
+                false
+            }
+        };
+        let profile_ok = match MachineProfile::load(&self.paths.profile) {
+            Ok(profile) => {
+                self.profile = Some(profile);
+                true
+            }
+            Err(error) => {
+                issues.push(format!("machine profile validation failed: {error}"));
+                false
+            }
+        };
+        let state = if !config_ok || !profile_ok {
+            ProtectionState::Failed
+        } else if sentinel.running {
+            if sentinel.state == "DEGRADED" {
+                ProtectionState::Degraded
+            } else {
+                ProtectionState::Failed
+            }
+        } else if sentinel.state == "FAILED" {
+            ProtectionState::Failed
+        } else {
+            ProtectionState::Stopped
+        };
         Ok(SystemStatus {
             installed: true,
-            state: ProtectionState::Stopped,
+            state,
             product_version: crate::core::profile::PRODUCT_VERSION,
-            subsystems: self.subsystems(true),
+            subsystems: self.subsystems(true, &sentinel, config_ok && profile_ok),
             snapshot_unix: unix_now()?,
+            sentinel,
+            issues,
         })
     }
 
@@ -146,12 +191,23 @@ impl Application {
         self.write_status_snapshot()
     }
 
-    fn subsystems(&self, installed: bool) -> Vec<SubsystemStatus> {
+    fn subsystems(
+        &self,
+        installed: bool,
+        sentinel: &SentinelStatus,
+        foundation_valid: bool,
+    ) -> Vec<SubsystemStatus> {
         vec![
             SubsystemStatus {
                 name: "core-engine",
-                state: SubsystemState::Operational,
-                detail: if installed {
+                state: if installed && !foundation_valid {
+                    SubsystemState::Degraded
+                } else {
+                    SubsystemState::Operational
+                },
+                detail: if installed && !foundation_valid {
+                    "Local configuration or profile validation failed"
+                } else if installed {
                     "Foundation loaded configuration and local profile"
                 } else {
                     "Foundation is available; installation has not been completed"
@@ -162,21 +218,10 @@ impl Application {
                 state: SubsystemState::Operational,
                 detail: "Command validation and local reporting are operational",
             },
-            SubsystemStatus {
-                name: "sentinel-engine",
-                state: SubsystemState::NotImplemented,
-                detail: "Independent background engine is scheduled for Phase 2",
-            },
-            SubsystemStatus {
-                name: "system-observation",
-                state: SubsystemState::NotImplemented,
-                detail: "Operating-system collectors are scheduled for Phase 3",
-            },
-            SubsystemStatus {
-                name: "event-normalization",
-                state: SubsystemState::NotImplemented,
-                detail: "Unified event records are scheduled for Phase 4",
-            },
+            sentinel_subsystem_status(sentinel),
+            observation_subsystem_status(installed, sentinel),
+            event_subsystem_status(installed, sentinel),
+            authentication_subsystem_status(installed, sentinel),
             SubsystemStatus {
                 name: "forensic-evidence",
                 state: SubsystemState::NotImplemented,
@@ -192,13 +237,108 @@ impl Application {
 
     fn write_status_snapshot(&self) -> Result<()> {
         let installed = self.paths.installed();
+        let sentinel = SentinelSupervisor::observe(&self.paths)?;
         let snapshot = render_status_snapshot(
             installed,
             self.state,
-            self.subsystems(installed),
+            self.subsystems(installed, &sentinel, true),
             unix_now()?,
         );
         write_snapshot(&self.paths.health, &snapshot)
+    }
+}
+
+fn observation_subsystem_status(installed: bool, sentinel: &SentinelStatus) -> SubsystemStatus {
+    if !installed {
+        return SubsystemStatus {
+            name: "system-observation",
+            state: SubsystemState::Unavailable,
+            detail: "Local foundation has not been initialized",
+        };
+    }
+    if !sentinel.running {
+        return SubsystemStatus {
+            name: "system-observation",
+            state: SubsystemState::Unavailable,
+            detail: "Initial Linux collectors run only while SENTINEL is active",
+        };
+    }
+    let readable_sources = sentinel
+        .collectors
+        .iter()
+        .filter(|collector| collector.state != CollectorState::Unavailable)
+        .count();
+    if readable_sources > 0 {
+        SubsystemStatus {
+            name: "system-observation",
+            state: SubsystemState::Degraded,
+            detail:
+                "Initial Linux process/network collectors are active; monitoring gaps are explicit",
+        }
+    } else {
+        SubsystemStatus {
+            name: "system-observation",
+            state: SubsystemState::Unavailable,
+            detail: "No initial Linux collector source is available",
+        }
+    }
+}
+
+fn event_subsystem_status(installed: bool, sentinel: &SentinelStatus) -> SubsystemStatus {
+    if !installed {
+        return SubsystemStatus {
+            name: "event-normalization",
+            state: SubsystemState::Unavailable,
+            detail: "Local foundation has not been initialized",
+        };
+    }
+    if !sentinel.running {
+        return SubsystemStatus {
+            name: "event-normalization",
+            state: SubsystemState::Unavailable,
+            detail:
+                "Persisted event records are available but active normalization requires SENTINEL",
+        };
+    }
+    if sentinel.event_record_count.unwrap_or_default() > 0 {
+        SubsystemStatus {
+            name: "event-normalization",
+            state: SubsystemState::Operational,
+            detail:
+                "Real observations are persisted with stable IDs, sequences, and SHA-256 integrity",
+        }
+    } else {
+        SubsystemStatus {
+            name: "event-normalization",
+            state: SubsystemState::Degraded,
+            detail: "SENTINEL is running but no verified event record has been persisted yet",
+        }
+    }
+}
+
+fn authentication_subsystem_status(installed: bool, sentinel: &SentinelStatus) -> SubsystemStatus {
+    if !installed || !sentinel.running {
+        return SubsystemStatus {
+            name: "authentication-monitoring",
+            state: SubsystemState::Unavailable,
+            detail: "OpenSSH authentication monitoring runs only while SENTINEL is active",
+        };
+    }
+    match sentinel
+        .collectors
+        .iter()
+        .find(|collector| collector.id == "authentication")
+    {
+        Some(collector) if collector.state != CollectorState::Unavailable => SubsystemStatus {
+            name: "authentication-monitoring",
+            state: SubsystemState::Degraded,
+            detail: "Real sshd authentication events are parsed; other authentication services remain unsupported",
+        },
+        _ => SubsystemStatus {
+            name: "authentication-monitoring",
+            state: SubsystemState::Unavailable,
+            detail: "No readable authentication log source is available",
+        },
     }
 }
 

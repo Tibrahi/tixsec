@@ -1,112 +1,163 @@
 # TIXSEC Architecture Specification
 
 Version: 0.1.0  
-Status: Phase 1 foundation established  
+Status: Phase 3 initial real Linux collectors implemented  
 Target platform: Linux first, Windows and macOS later
 
 ## 1. Product boundary
 
 TIXSEC is the product. SENTINEL is its independent background security engine. The desktop dashboard is a presentation surface only. The terminal is an administrative surface only. Neither interface is the authority for protection state.
 
-The current repository implements the Core System Engine foundation and Terminal Administration Engine foundation. SENTINEL and all monitoring, detection, evidence, and response subsystems are not implemented yet.
+The repository currently implements:
+
+- Core System Engine foundation.
+- Terminal Administration Engine foundation.
+- SENTINEL background engine.
+- Native systemd service integration.
+- Initial real Linux process and network collectors.
+- Authentication source availability probing.
+- Explicit monitoring-gap reporting.
+
+Monitoring event persistence, detection, evidence, response, and the desktop are not implemented yet.
 
 ## 2. Subsystem responsibilities
 
 | Subsystem | Responsibility | Phase status |
 |---|---|---|
-| Core System Engine | Initialize state paths, load and validate configuration, load the local profile, coordinate command-scoped lifecycle transitions, produce health status, and perform controlled shutdown | Implemented for Phase 1 |
-| SENTINEL Security Engine | Run independently from interfaces, coordinate security subsystems, and preserve continuous protection | Not implemented; Phase 2 |
-| System Observation Engine | Collect real process, file, authentication, network, service, account, privilege, configuration, and startup observations | Not implemented; Phase 3+ |
-| Event Normalization Engine | Convert original observations into a unified event model without inventing missing values | Not implemented; Phase 4 |
-| Baseline and Integrity Engine | Record approved states and distinguish authorized, unknown, and policy-violating differences | Not implemented; later phases |
-| Deterministic Detection Engine | Evaluate explainable rules with exact conditions, logic, thresholds, windows, sequences, and relationships | Not implemented; Phase 9 |
-| Event Correlation Engine | Establish evidence-backed relationships and distinguish direct observations from temporal associations | Not implemented; Phase 10 |
-| Footprint Reconstruction Engine | Reconstruct incident timelines and identify missing evidence | Not implemented; Phase 11 |
-| Forensic Evidence Engine | Preserve sequential evidence, hash records, verify integrity, and support recovery/export | Not implemented; Phase 12 |
-| Response and Enforcement Engine | Validate, authorize, apply, verify, and record real OS restrictions | Not implemented; Phase 13 |
-| Incident Explanation Engine | Produce evidence-based reports and preserve uncertainty | Not implemented after reconstruction/evidence phases |
-| Desktop Presentation Engine | Present actual SENTINEL state; never own security logic | Not implemented; Phase 14 |
-| Terminal Administration Engine | Provide management and investigation without the dashboard | Initial foundation implemented; complete management arrives in Phase 15 |
+| Core System Engine | Initialize state, load validated configuration/profile, report status, and coordinate command lifecycle | Implemented |
+| SENTINEL Security Engine | Run independently, execute collector intervals, monitor subsystem health, fail closed, and recover | Implemented; privileged service validation pending |
+| System Observation Engine | Collect real process/network snapshots and report authentication source availability and gaps | Initial Phase 3 implementation |
+| Event Normalization Engine | Convert observations into a unified durable model | Not implemented; Phase 4 |
+| Baseline and Integrity Engine | Record approved states and compare differences | Not implemented; later phases |
+| Deterministic Detection Engine | Evaluate explainable rules | Not implemented; Phase 9 |
+| Event Correlation Engine | Establish evidence-backed relationships | Not implemented; Phase 10 |
+| Footprint Reconstruction Engine | Reconstruct incident timelines | Not implemented; Phase 11 |
+| Forensic Evidence Engine | Preserve and verify sequential evidence | Not implemented; Phase 12 |
+| Response and Enforcement Engine | Apply and verify real OS restrictions | Not implemented; Phase 13 |
+| Incident Explanation Engine | Produce evidence-based reports | Not implemented after reconstruction/evidence phases |
+| Desktop Presentation Engine | Present actual SENTINEL state | Not implemented; Phase 14 |
+| Terminal Administration Engine | Provide management without the dashboard | Foundation and engine/service/collector status implemented; complete management arrives in Phase 15 |
 
 ## 3. Core foundation contracts
 
 ### 3.1 Application lifecycle
 
-`Application::new()` resolves local state paths but does not create or mutate state.
+`Application::new()` resolves local state paths without creating or mutating state.
 
 `Application::initialize()`:
 
-1. Creates the state root.
-2. Creates or loads validated configuration.
-3. Creates or refreshes the machine profile.
-4. Records an `INITIALIZING` to `DEGRADED` command-scoped transition.
-5. Ends the command-scoped lifecycle in `STOPPED`.
+1. Rejects reinitialization while SENTINEL is running.
+2. Creates or secures the state root.
+3. Creates or loads validated configuration.
+4. Creates or refreshes the machine profile.
+5. Records failure if initialization cannot complete.
+6. Ends the command-scoped foundation lifecycle in `STOPPED`.
 
-The `DEGRADED` transition is internal to initialization and is never reported as ongoing protection. Phase 1 has no monitoring subsystem, so it can never report `ACTIVE`. A completed foundation remains `STOPPED` until Phase 2 implements SENTINEL.
-
-`Application::status()` is read-oriented. If state is missing, it reports not installed and `STOPPED`, not `FAILED`, because the absence of installation is not an engine crash. If state exists, it validates configuration and loads the stored profile.
-
-`Application::controlled_shutdown()` records a real transition to `STOPPED`. In Phase 1, this is a command-scoped transition; it does not stop another process because no background engine exists.
+`Application::status()` observes SENTINEL and collector health. It reports `DEGRADED` when the engine is running because required protection capabilities remain incomplete.
 
 ### 3.2 Configuration
 
-Configuration uses a strict line-based format, `tixsec-config-v1`, stored at `config/settings.conf`. The parser rejects unknown keys, invalid booleans, invalid non-negative integers, missing required keys, and invalid thresholds.
+Configuration uses strict `tixsec-config-v1` format. Unknown, duplicate, missing, malformed, and invalid values are rejected. Writes are private, atomic, and parent-synced.
 
-Writes use a uniquely named temporary file in the same directory, flush the temporary file, atomically rename it, and best-effort flush the parent directory. The file is created with mode `0600`.
-
-Current settings:
-
-- `format`
-- `format_version`
-- `protection_enabled`
-- `health_check_interval_ms`
-- `event_queue_capacity`
-- `evidence_retention_days`
-
-`protection_enabled = true` does not make protection operational. Future phases must verify actual subsystem readiness before allowing `ACTIVE`.
+`protection_enabled` does not make protection operational.
 
 ### 3.3 Local profile
 
-The machine profile is stored at `profile/machine.profile` in `tixsec-profile-v1` format. It uses actual observations from:
-
-- `/etc/os-release`
-- `/proc/sys/kernel/osrelease`
-- `/proc/sys/kernel/hostname`
-- `/etc/machine-id`
-- Rust's compile-time architecture and OS family
-- Verified TIXSEC product metadata
-
-Unavailable values are explicitly stored or displayed as `unavailable`.
-
-The administrator profile is observed per invocation from `/proc/self/status` and `/etc/passwd`. It never stores credentials. It reports real/effective UID, account, home, shell, and local authority. An effective UID of 0 is treated as privileged local authority; this describes OS authority, not proof of trust.
+Machine profile data comes from `/etc/os-release`, `/proc/sys/kernel/*`, `/etc/machine-id`, and verified TIXSEC metadata. Administrator profile data comes from `/proc/self/status` and `/etc/passwd`. No credentials are stored.
 
 ### 3.4 State storage
 
-The state root is created with mode `0700`. All current state files are created with mode `0600`.
-
-Phase 1 state root layout:
+The state root is `0700`; files are `0600`.
 
 ```text
 config/settings.conf
 profile/machine.profile
 health/latest.snapshot
+runtime/sentinel.pid
+runtime/sentinel-failure.snapshot
 ```
 
-This is a foundation, not the final forensic store. Future event and evidence stores must be append-oriented, sequence-managed, recoverable, and integrity-verified. They must not delete or silently rewrite retained chain history during retention cleanup.
+Health snapshots include engine identity, runtime state, sequence, collector health, and monitoring gaps. Phase 4 will add the durable event store.
 
-## 4. Security boundaries
+## 4. SENTINEL engine architecture
 
-- Terminal read operations do not create security events or claim protection.
-- No credential, password, token, or authentication material is collected in Phase 1.
-- No fake event, incident, detection, enforcement, or protection score exists.
-- The state directory can be redirected only through the explicit `TIXSEC_STATE_DIR` environment variable for controlled testing or deployment layout. No implicit cloud or network storage is permitted.
-- The OS remains the authority for user identity and permissions.
-- Missing capability is a first-class status, not a silent zero or success.
+### 4.1 Process lifecycle
 
-## 5. Future interfaces
+1. `sentinel start` verifies state authority.
+2. It rejects a verified running engine.
+3. It removes only a verified stale PID record.
+4. It spawns the same native binary with `sentinel run`.
+5. The child detaches using native `setsid`.
+6. It records PID, kernel start-time ticks, and executable identity.
+7. It loads validated configuration and profile.
+8. It collects initial real Linux observations.
+9. It enters `DEGRADED`, never `ACTIVE`.
+10. The parent verifies the PID record and `DEGRADED` health before reporting success.
 
-The normalized event contract must retain original source identity, source timestamp, collection timestamp, sequence, host, actor, process, resource, operation, result, evidence reference, source metadata, collection quality, and related IDs. Unknown values must remain explicit.
+### 4.2 Collector execution
 
-Evidence records must be sequential, uniquely identified, source-tracked, SHA-256 hashed, and hash-linked. Integrity must be separated from authenticity: a local chain cannot prove resistance to unrestricted root compromise.
+SENTINEL executes the collector set at the configured health interval.
 
-Response requests must pass validation, target verification, authorization, policy evaluation, feasible evidence preservation, native enforcement, result verification, evidence recording, and rollback management. No response can be reported verified without an OS-level confirmation.
+Current collectors:
+
+- Process snapshot collector:
+  - `/proc`
+- Network snapshot collector:
+  - `/proc/net/tcp`
+  - `/proc/net/tcp6`
+- Authentication source probe:
+  - `/var/log/auth.log`
+  - `/var/log/secure`
+
+Each collector reports state, observation count, source, last success, and explicit gaps. Source failures and partial records are reported as monitoring limitations, not as security findings.
+
+### 4.3 Health monitoring
+
+SENTINEL verifies its identity, configuration, profile, and collector health. A critical engine error records `FAILED` and exits. Collector unavailability is reported as a monitoring gap and keeps the product `DEGRADED` while the engine remains safe to run.
+
+### 4.4 Controlled shutdown
+
+`sentinel stop` verifies recorded identity, sends native `SIGTERM`, waits for exit, verifies final `STOPPED` health, verifies PID-record removal, and clears failure state after a verified shutdown.
+
+## 5. Native service integration
+
+Systemd integration uses a direct D-Bus client over a Rust standard-library Unix socket. It does not invoke `systemctl` or another helper. It supports manager reload, unit restart, and unit stop.
+
+The service is generated with restrictive systemd sandboxing and is intended to run:
+
+```text
+/usr/local/sbin/tixsec sentinel run
+```
+
+with state under:
+
+```text
+/var/lib/tixsec
+```
+
+Live root installation and reboot validation remain pending.
+
+## 6. Security boundaries
+
+- No credential, password, token, or authentication material is stored.
+- Command-line arguments are not collected in Phase 3.
+- No simulated security event, incident, score, detection, or enforcement result exists.
+- The OS remains the authority for identity and permissions.
+- PID reuse is prevented by PID + kernel start time + executable verification.
+- Snapshot limitations are first-class monitoring gaps.
+- Protection cannot become `ACTIVE` until all mandatory capabilities are implemented, operational, healthy, and verified.
+
+
+## 7. Event normalization and persistent storage
+
+Phase 4 adds a normalized event record with:
+- stable sequence and `tixsec-event-<sequence>` ID;
+- category, source, observed/collected timestamps, quality, actor, process, resource, operation, result, original observation, and SHA-256 integrity.
+
+Records are appended to `events/events.log` with mode `0600`. Every record is flushed. On reopen, the complete store is validated for format, sequence continuity, duplicate IDs, and SHA-256 integrity. An interrupted trailing fragment is preserved under `events/recovery/` and removed from the active tail without silently discarding its bytes.
+
+## 8. Authentication monitoring
+
+OpenSSH `sshd` lines from `/var/log/auth.log` or `/var/log/secure` are tailed using persistent offsets. Supported observations include failed password, invalid user, accepted password, and accepted publickey. Authentication events are persisted and can be investigated by threshold and a 300-second sliding window.
+
+Syslog timestamps without a year are not fabricated: collected time is used and the record quality is explicitly `syslog_time_not_normalized`. Account names and source addresses are never presented as human identity.

@@ -7,6 +7,7 @@ pub enum Error {
     Configuration(String),
     Profile(String),
     Storage(String),
+    Permission(String),
     Lifecycle(String),
     Io(String, io::Error),
 }
@@ -18,6 +19,7 @@ impl fmt::Display for Error {
             Error::Configuration(message) => write!(formatter, "configuration error: {message}"),
             Error::Profile(message) => write!(formatter, "profile error: {message}"),
             Error::Storage(message) => write!(formatter, "storage error: {message}"),
+            Error::Permission(message) => write!(formatter, "permission error: {message}"),
             Error::Lifecycle(message) => write!(formatter, "lifecycle error: {message}"),
             Error::Io(message, source) => write!(formatter, "{message}: {source}"),
         }
@@ -39,6 +41,10 @@ impl Error {
 
     pub fn storage(message: impl Into<String>) -> Self {
         Error::Storage(message.into())
+    }
+
+    pub fn permission(message: impl Into<String>) -> Self {
+        Error::Permission(message.into())
     }
 
     pub fn lifecycle(message: impl Into<String>) -> Self {

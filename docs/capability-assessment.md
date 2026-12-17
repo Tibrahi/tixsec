@@ -1,39 +1,49 @@
 # Technical Capability Assessment
 
-This assessment is Linux-first. No capability below is considered operational until its implementation and validation phase is complete.
+This assessment is Linux-first. No capability is considered operational beyond its validated scope.
 
-## A. Implemented and validated in Phase 1
+## A. Implemented and validated
 
 | Capability | Native interface | Result |
 |---|---|---|
-| Rust application foundation | Rust standard library and Cargo package metadata | Implemented with zero third-party crates |
-| Configuration validation and atomic replacement | Rust `std::fs`, Unix mode control, same-directory rename | Implemented |
-| Machine profile | `/etc/os-release`, `/proc/sys/kernel/*`, `/etc/machine-id` | Implemented; unavailable values are explicit |
-| Administrator profile | `/proc/self/status`, `/etc/passwd` | Implemented; no credentials stored |
-| Initial terminal interface | Rust standard input/output | Implemented |
-| Foundation health reporting | Internal verified state plus explicit not-implemented capabilities | Implemented |
-| Controlled command lifecycle | Core state machine and local snapshot | Implemented; no continuous daemon claimed |
+| Rust application foundation | Rust standard library | Implemented with zero third-party crates |
+| Configuration validation and atomic replacement | Rust `std::fs`, Unix mode control, rename | Implemented |
+| Machine/administrator profiles | `/etc`, `/proc` | Implemented; no credentials stored |
+| Independent background engine | Native process/session/signal interfaces | Implemented and tested |
+| Engine identity verification | `/proc/<pid>/stat`, `/proc/<pid>/exe` | Implemented and tested |
+| Controlled stop verification | Native `SIGTERM`, identity, health, PID checks | Implemented and tested |
+| Real process snapshot collection | `/proc/<pid>/{stat,status,exe}` | Implemented and tested |
+| Real network snapshot collection | `/proc/net/tcp`, `/proc/net/tcp6` | Implemented and tested |
+| Authentication source probing | `/var/log/auth.log`, `/var/log/secure` | Implemented; parsing deferred to Phase 5 |
+| Collector health | SENTINEL health snapshots | Implemented and tested |
+| Monitoring-gap reporting | Collector status and health snapshot | Implemented and tested |
+| Native systemd D-Bus protocol | Rust `UnixStream` | Implemented; isolated and read-only real bus tests passed |
+| Native service definition | systemd unit file | Implemented; root installation pending |
 
-## B. Required later Linux capabilities
+## B. Current capability limitations
+
+| Capability | Limitation |
+|---|---|
+| Process collection | Snapshot-based; short-lived creation/termination can be missed until Phase 6 |
+| Network collection | Snapshot-based; short-lived connections can be missed until Phase 8 |
+| Network process attribution | Socket inode to process mapping is not implemented |
+| Authentication | Source availability is probed, but authentication events are not parsed until Phase 5 |
+| Observation persistence | Phase 4 event store is not implemented |
+| Detection | No rules engine exists until Phase 9 |
+| Evidence | No forensic hash chain exists until Phase 12 |
+| Enforcement | No OS restriction engine exists until Phase 13 |
+| Service startup | Root installation and reboot validation remain pending |
+
+## C. Required later Linux capabilities
 
 | Capability | Candidate native interface | Feasibility and limitation |
 |---|---|---|
-| Background engine | Native Linux service manager integration and process lifecycle | Feasible, but installation requires root and exact service-manager validation. Not implemented. |
-| Authentication observation | Linux audit subsystem where available, supported authentication logs, or direct supported OS APIs | Partially feasible. Sources vary by distribution. Coverage gaps must be reported. No source will be silently assumed. |
-| Process observation | `/proc` snapshots and/or Linux task APIs | Feasible for observed states. Short-lived processes can be missed between polls; reliable lifecycle coverage requires a kernel-supported event interface. |
-| File observation | Protected-path metadata/content inspection, inotify-style kernel APIs, or Linux audit | Feasible with gaps. Polling can miss transient states; attribution of the writing process is not guaranteed. |
-| Network observation | `/proc/net/*` snapshots and/or netlink sockets | Feasible with gaps. Polling can miss short connections. Netlink requires direct native OS integration and permission testing. |
-| Service/startup observation | Service-manager native APIs and protected configuration files | Feasible, but each service manager and desktop startup mechanism requires separate validation. |
-| Deterministic rules | Rust-native rules and validated test scenarios | Feasible without crates. Must include reproducible rule IDs, versions, evidence, exceptions, and policy. |
-| SHA-256 and hash chain | Rust-native implementation validated with public FIPS test vectors | Feasible. Cryptography must be test-vector validated and must not be a custom algorithm. |
-| Enforcement | Native process/network/OS restriction interfaces and verified postchecks | Feasible only with documented root-level OS mechanisms. Every result must be verified. |
-| Desktop UI | Native Linux display protocol integration without UI crates | Technically challenging under zero third-party-library restrictions. A native protocol choice and accessibility plan must be resolved before Phase 14. |
-| Cross-platform expansion | Windows and macOS native APIs | Deferred until Linux release is complete. Capability claims must never be reused across platforms. |
-
-## C. Conflicts and decisions
-
-1. **Reliable event observation versus no external products:** TIXSEC will use only documented OS interfaces implemented directly in Rust. If a needed kernel interface is unavailable, TIXSEC must report a monitoring gap rather than substitute simulated events.
-2. **No third-party Rust crates versus native APIs:** Rust's standard library does not expose every Linux kernel interface. Direct, narrowly scoped `extern "C"` bindings to the operating system's documented system library may be used when necessary; adding a third-party Rust crate remains prohibited.
-3. **No database versus forensic reliability:** TIXSEC will use append-oriented Rust-native record formats with sequence management and hash-chain verification. A database engine will not be introduced.
-4. **Desktop restriction versus product completeness:** Phase 14 is deliberately after all data/evidence foundations. A dashboard will not be built to hide missing functionality.
-5. **Local authority versus root compromise:** TIXSEC must detect and record tampering where possible, but an unrestricted privileged attacker can alter local files. This limitation must remain visible.
+| Authentication observation | Linux audit or supported authentication logs | Distribution and permission differences must be reported as gaps |
+| Process lifecycle events | Linux task APIs or higher-resolution native interfaces | Required to reduce snapshot gaps |
+| File integrity | Protected-path metadata/content inspection, inotify-style APIs, or Linux audit | Process attribution is not guaranteed |
+| Network policy | `/proc/net/*`, netlink, native policy interfaces | Enforcement requires explicit authorization and verification |
+| Deterministic rules | Rust-native rules and scenarios | Feasible without crates |
+| SHA-256 and hash chain | Rust-native implementation with official vectors | Feasible; requires extensive validation |
+| Enforcement | Native process/network/OS restrictions | Requires root and result verification |
+| Desktop UI | Native Linux display protocol | Technically difficult; deferred until backend capabilities are real |
+| Cross-platform expansion | Windows/macOS native APIs | Deferred until Linux release is complete |

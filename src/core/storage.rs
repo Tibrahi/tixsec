@@ -11,6 +11,9 @@ pub struct StatePaths {
     pub config: PathBuf,
     pub profile: PathBuf,
     pub health: PathBuf,
+    pub sentinel_pid: PathBuf,
+    pub sentinel_failure: PathBuf,
+    pub events: PathBuf,
 }
 
 impl StatePaths {
@@ -36,6 +39,9 @@ impl StatePaths {
             config: root.join("config/settings.conf"),
             profile: root.join("profile/machine.profile"),
             health: root.join("health/latest.snapshot"),
+            sentinel_pid: root.join("runtime/sentinel.pid"),
+            sentinel_failure: root.join("runtime/sentinel-failure.snapshot"),
+            events: root.join("events/events.log"),
         })
     }
 
@@ -80,7 +86,7 @@ pub fn read_optional_text(path: &Path) -> Result<Option<String>> {
     }
 }
 
-pub fn write_private_atomic(path: &Path, contents: &str) -> Result<()> {
+pub fn write_atomic_with_mode(path: &Path, contents: &str, mode: u32) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| Error::storage("local state path has no parent directory"))?;
@@ -108,7 +114,7 @@ pub fn write_private_atomic(path: &Path, contents: &str) -> Result<()> {
             .write(true)
             .create(true)
             .truncate(true)
-            .mode(0o600)
+            .mode(mode)
             .open(&temporary_path)
             .map_err(|error| Error::io("failed to create temporary local state file", error))?;
         file.write_all(contents.as_bytes())
@@ -128,6 +134,81 @@ pub fn write_private_atomic(path: &Path, contents: &str) -> Result<()> {
         let _ = parent_handle.sync_all();
     }
     Ok(())
+}
+
+pub fn write_private_atomic(path: &Path, contents: &str) -> Result<()> {
+    write_atomic_with_mode(path, contents, 0o600)
+}
+
+pub fn write_binary_atomic_with_mode(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::storage("local state path has no parent directory"))?;
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(parent)
+        .map_err(|error| Error::io("failed to create output directory", error))?;
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let temporary_path = parent.join(format!(
+        ".{}.{}.{}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("output"),
+        std::process::id(),
+        unique
+    ));
+    let result = (|| -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(mode)
+            .open(&temporary_path)
+            .map_err(|error| Error::io("failed to create temporary output file", error))?;
+        file.write_all(contents)
+            .map_err(|error| Error::io("failed to write temporary output file", error))?;
+        file.sync_all()
+            .map_err(|error| Error::io("failed to flush temporary output file", error))?;
+        drop(file);
+        fs::rename(&temporary_path, path)
+            .map_err(|error| Error::io("failed to replace output file", error))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
+    }
+    result?;
+    if let Ok(parent_handle) = File::open(parent) {
+        let _ = parent_handle.sync_all();
+    }
+    Ok(())
+}
+
+pub fn from_explicit_root(root: PathBuf) -> StatePaths {
+    StatePaths {
+        config: root.join("config/settings.conf"),
+        profile: root.join("profile/machine.profile"),
+        health: root.join("health/latest.snapshot"),
+        sentinel_pid: root.join("runtime/sentinel.pid"),
+        sentinel_failure: root.join("runtime/sentinel-failure.snapshot"),
+        events: root.join("events/events.log"),
+        root,
+    }
+}
+
+pub fn current_effective_uid() -> Result<Option<u32>> {
+    effective_uid()
+}
+
+pub fn state_owner_uid(path: &Path) -> Result<Option<u32>> {
+    let metadata = fs::metadata(path)
+        .map_err(|error| Error::io("failed to inspect state directory ownership", error))?;
+    use std::os::unix::fs::MetadataExt;
+    Ok(Some(metadata.uid()))
 }
 
 fn effective_uid() -> Result<Option<u32>> {

@@ -1,16 +1,25 @@
 # TIXSEC
 
-TIXSEC is a native Rust endpoint-security and forensic platform under phased development. This repository currently contains **Phase 1 only**: the native Rust foundation, core lifecycle, validated local configuration, local machine/administrator profiles, and the initial terminal interface.
+TIXSEC is a native Rust endpoint-security and forensic platform under phased development.
 
-It does **not** yet provide continuous protection, monitoring, detection, evidence preservation, enforcement, or a dashboard. Those capabilities are deliberately reported as not implemented so no security state is fabricated.
+Current status:
+
+- **Phase 0 complete:** architecture, capability assessment, traceability, risk register, and implementation plan.
+- **Phase 1 complete:** Rust foundation, configuration, profiles, lifecycle, and terminal foundation.
+- **Phase 2 implemented:** independent SENTINEL engine and native systemd service integration; root installation and reboot validation remain pending.
+- **Phase 3 complete as initial collector layer:** real Linux process/network snapshot collectors and explicit monitoring gaps.
+- **Phase 4 complete:** SHA-256-verified append-oriented event storage, restart recovery, and corruption detection.
+- **Phase 5 complete for supported Linux authentication sources:** OpenSSH `sshd` logs plus native `wtmp`/`btmp` records, persistent tailing, and evidence-based repeated-failure investigation.
+
+TIXSEC does **not** yet persist events, detect threats, preserve forensic evidence, enforce restrictions, or provide a dashboard. Protection therefore remains `DEGRADED`, never `ACTIVE`.
 
 ## Non-negotiable constraints
 
 - All TIXSEC application logic is implemented in Rust.
 - No third-party Rust crates are used.
 - No external database, security product, cloud service, account system, AI/ML, or external partnership is used.
-- Core functionality must operate locally.
-- Google Fonts and Font Awesome are the only permitted presentation resources, and they are not used in Phase 1.
+- No service-helper command is invoked; systemd integration uses a native D-Bus client implemented with Rust standard-library Unix sockets.
+- Google Fonts and Font Awesome are the only permitted presentation resources; neither is used yet.
 
 ## Build and test
 
@@ -18,11 +27,10 @@ It does **not** yet provide continuous protection, monitoring, detection, eviden
 cargo fmt --check
 cargo test
 cargo build --release
+cargo test -- --ignored   # local Unix socket / systemd-dependent tests where permitted
 ```
 
-The toolchain used for initial development is Rust 1.100.1 on Linux.
-
-## Initial terminal commands
+## Terminal commands
 
 ```sh
 ./target/release/tixsec help
@@ -32,9 +40,21 @@ The toolchain used for initial development is Rust 1.100.1 on Linux.
 ./target/release/tixsec profile
 ./target/release/tixsec config show
 ./target/release/tixsec config validate
+./target/release/tixsec sentinel start
+./target/release/tixsec sentinel stop
+./target/release/tixsec sentinel status
+./target/release/tixsec events status
+./target/release/tixsec events verify
+./target/release/tixsec events tail 10
+./target/release/tixsec auth history 20
+./target/release/tixsec auth investigate 3
+./target/release/tixsec service unit-preview
+./target/release/tixsec service status
+sudo ./target/release/tixsec service install
+sudo ./target/release/tixsec service uninstall
 ```
 
-Local state is created under `TIXSEC_STATE_DIR` when set. Otherwise, an effective root process uses `/var/lib/tixsec`; a non-root process uses `XDG_STATE_HOME/tixsec` or `$HOME/.local/state/tixsec`. The alternate unprivileged location is for Phase 1 foundation initialization and does not imply background protection.
+`tixsec sentinel run` is the internal engine entry point used by start/service integration; it is not intended for normal administrative use.
 
 ## Documentation
 
@@ -44,3 +64,7 @@ Local state is created under `TIXSEC_STATE_DIR` when set. Otherwise, an effectiv
 - [Risk register](docs/risk-register.md)
 - [Implementation plan](docs/implementation-plan.md)
 - [Phase 1 acceptance report](docs/phase-01-report.md)
+- [Phase 2 engineering report](docs/phase-02-report.md)
+- [Phase 3 engineering report](docs/phase-03-report.md)
+- [Phase 4 engineering report](docs/phase-04-report.md)
+- [Phase 5 engineering report](docs/phase-05-report.md)

@@ -80,13 +80,44 @@ fn assert_private_directory_mode(path: &Path) {
     );
 }
 
+#[cfg(unix)]
+fn assert_sentinel_detached(pid: i32) {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))
+        .unwrap_or_else(|error| panic!("failed to read SENTINEL identity: {error}"));
+    let after_comm = stat
+        .rsplit_once(')')
+        .expect("SENTINEL identity must contain an executable field");
+    let fields: Vec<&str> = after_comm.1.split_whitespace().collect();
+    let session = fields
+        .get(3)
+        .and_then(|value| value.parse::<i32>().ok())
+        .expect("SENTINEL identity must contain a session ID");
+    assert_eq!(
+        session, pid,
+        "SENTINEL must run in its own detached terminal session"
+    );
+}
+
+fn read_sentinel_sequence(state: &TemporaryState) -> u64 {
+    let text = fs::read_to_string(state.path.join("health/latest.snapshot"))
+        .expect("SENTINEL health snapshot must be readable");
+    text.lines()
+        .find_map(|line| line.strip_prefix("sequence = "))
+        .and_then(|value| value.parse::<u64>().ok())
+        .expect("SENTINEL health sequence must be valid")
+}
+
 #[test]
 fn help_reports_unimplemented_future_capabilities() {
     let state = TemporaryState::new("help");
     assert_success(
         &state,
         &["help"],
-        &["Phase 1 provides the Rust foundation only", "Usage:"],
+        &[
+            "Phase 3 integrates real Linux process and network collectors",
+            "tixsec sentinel start",
+            "monitoring-gap reporting",
+        ],
     );
 }
 
@@ -99,7 +130,8 @@ fn initialization_and_status_are_truthful() {
         &[
             "TIXSEC foundation initialized.",
             "Protection state: STOPPED",
-            "Continuous protection is not implemented until Phase 2.",
+            "SENTINEL can be started with 'tixsec sentinel start'.",
+            "Continuous protection is not active until monitoring phases are complete.",
         ],
     );
     assert_success(
@@ -108,8 +140,8 @@ fn initialization_and_status_are_truthful() {
         &[
             "Installed: yes",
             "Protection state: STOPPED",
-            "sentinel-engine: not-implemented",
-            "This capability is not claimed as operational.",
+            "SENTINEL running: no",
+            "sentinel-engine: unavailable (Background engine is not running)",
         ],
     );
     assert_private_directory_mode(&state.path);
@@ -135,7 +167,9 @@ fn profile_contains_actual_operating_system_observation_fields() {
             "Operating system: Linux",
             "Administrator profile:",
             "Local authority:",
-            "authentication monitoring: not implemented",
+            "initial process observation: implemented",
+            "initial network observation: implemented",
+            "OpenSSH sshd authentication monitoring: implemented",
         ],
     );
 }
@@ -210,6 +244,317 @@ fn unknown_commands_fail_with_a_controlled_error() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("unknown command"));
+}
+
+#[test]
+fn corrupt_sentinel_pid_record_is_reported_as_failed() {
+    let state = TemporaryState::new("corrupt-pid-record");
+    assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
+    fs::create_dir_all(state.path.join("runtime")).expect("runtime directory must be created");
+    fs::write(
+        state.path.join("runtime/sentinel.pid"),
+        "format = tixsec-sentinel-pid-v1\npid = invalid\n",
+    )
+    .expect("test must write corrupt PID record");
+    assert_success(
+        &state,
+        &["status"],
+        &[
+            "Protection state: FAILED",
+            "SENTINEL running: no",
+            "SENTINEL reason: SENTINEL identity record is invalid",
+        ],
+    );
+}
+
+#[test]
+fn native_service_preview_contains_real_unit_definition() {
+    let state = TemporaryState::new("service-preview");
+    assert_success(
+        &state,
+        &["service", "unit-preview"],
+        &[
+            "[Unit]",
+            "ExecStart=/usr/local/sbin/tixsec sentinel run",
+            "Environment=TIXSEC_STATE_DIR=/var/lib/tixsec",
+            "WantedBy=multi-user.target",
+        ],
+    );
+}
+
+#[test]
+fn native_service_install_refuses_temporary_state_directory() {
+    let state = TemporaryState::new("service-install-guard");
+    let output = state
+        .command(&["service", "install"])
+        .output()
+        .expect("binary must execute");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot use TIXSEC_STATE_DIR"));
+    assert!(!state.path.join("service-install-attempted").exists());
+}
+
+#[test]
+fn sentinel_starts_independently_reports_degraded_and_stops_cleanly() {
+    let state = TemporaryState::new("sentinel-lifecycle");
+    assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
+    assert_success(
+        &state,
+        &["sentinel", "start"],
+        &[
+            "SENTINEL started and verified.",
+            "Protection state: DEGRADED",
+            "State is DEGRADED because required protection capabilities are incomplete.",
+        ],
+    );
+    assert_success(
+        &state,
+        &["status"],
+        &[
+            "Installed: yes",
+            "Protection state: DEGRADED",
+            "SENTINEL running: yes",
+            "sentinel-engine: operational (Independent background process is verified and reporting health)",
+            "system-observation: degraded (Initial Linux process/network collectors are active; monitoring gaps are explicit)",
+            "Collectors:",
+            "process:",
+            "network:",
+            "Monitoring gaps:",
+        ],
+    );
+    assert_success(
+        &state,
+        &["sentinel", "status"],
+        &[
+            "SENTINEL running: yes",
+            "Reported state: DEGRADED",
+            "Reason: engine operational",
+        ],
+    );
+    assert_success(
+        &state,
+        &["events", "status"],
+        &[
+            "Event store valid: yes",
+            "Event records:",
+            "Event last sequence:",
+        ],
+    );
+    assert_success(
+        &state,
+        &["events", "tail", "30"],
+        &[
+            "Event:",
+            "Category: process_snapshot",
+            "Quality: snapshot_no_kernel_timestamp",
+        ],
+    );
+    let event_path = state.path.join("events/events.log");
+    let first_event_count = fs::read_to_string(&event_path)
+        .expect("event store must be readable")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+    assert!(first_event_count > 0, "real observations must be persisted");
+
+    let pid_path = state.path.join("runtime/sentinel.pid");
+    assert!(pid_path.is_file());
+    assert_private_mode(&pid_path);
+    let pid = fs::read_to_string(&pid_path)
+        .expect("SENTINEL PID record must be readable")
+        .lines()
+        .find_map(|line| line.strip_prefix("pid = "))
+        .and_then(|value| value.parse::<i32>().ok())
+        .expect("SENTINEL PID record must contain a valid PID");
+    assert_sentinel_detached(pid);
+    assert_success(
+        &state,
+        &["sentinel", "stop"],
+        &[
+            "SENTINEL controlled shutdown verified.",
+            "Protection state: STOPPED",
+        ],
+    );
+    assert_success(
+        &state,
+        &["status"],
+        &[
+            "Protection state: STOPPED",
+            "SENTINEL running: no",
+            "sentinel-engine: unavailable (Background engine is not running)",
+        ],
+    );
+    assert!(!pid_path.exists());
+
+    assert_success(
+        &state,
+        &["sentinel", "start"],
+        &[
+            "SENTINEL started and verified.",
+            "Protection state: DEGRADED",
+        ],
+    );
+    let second_event_count = fs::read_to_string(&event_path)
+        .expect("event store must remain readable")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+    assert!(
+        second_event_count > first_event_count,
+        "event records must survive restart and continue sequentially: {first_event_count} -> {second_event_count}"
+    );
+    assert_success(
+        &state,
+        &["events", "verify"],
+        &["Event store valid: yes", "Event store verification passed."],
+    );
+    assert_success(
+        &state,
+        &["sentinel", "stop"],
+        &["SENTINEL controlled shutdown verified."],
+    );
+}
+
+#[test]
+fn sentinel_rejects_duplicate_start_and_recovers_from_invalid_configuration() {
+    let state = TemporaryState::new("sentinel-failure-recovery");
+    assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
+    let config_path = state.path.join("config/settings.conf");
+    let fast = fs::read_to_string(&config_path)
+        .expect("configuration must be readable")
+        .replace(
+            "health_check_interval_ms = 1000",
+            "health_check_interval_ms = 50",
+        );
+    fs::write(&config_path, fast).expect("test must write fast health interval");
+    assert_success(
+        &state,
+        &["sentinel", "start"],
+        &[
+            "SENTINEL started and verified.",
+            "Protection state: DEGRADED",
+        ],
+    );
+    let initial_sequence = read_sentinel_sequence(&state);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let later_sequence = read_sentinel_sequence(&state);
+    assert!(
+        later_sequence > initial_sequence,
+        "SENTINEL health sequence must advance: {initial_sequence} -> {later_sequence}"
+    );
+    let duplicate = state
+        .command(&["sentinel", "start"])
+        .output()
+        .expect("binary must execute");
+    assert!(!duplicate.status.success());
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already running"));
+    let direct_duplicate = state
+        .command(&["sentinel", "run"])
+        .output()
+        .expect("binary must execute");
+    assert!(!direct_duplicate.status.success());
+    assert!(
+        String::from_utf8_lossy(&direct_duplicate.stderr).contains("already running"),
+        "direct engine entry point must also reject a duplicate process"
+    );
+
+    let invalid = fs::read_to_string(&config_path)
+        .expect("configuration must be readable")
+        .replace(
+            "health_check_interval_ms = 50",
+            "health_check_interval_ms = 0",
+        );
+    fs::write(&config_path, invalid).expect("test must write invalid configuration");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut observed_failure = false;
+    while std::time::Instant::now() < deadline {
+        let output = state
+            .command(&["status"])
+            .output()
+            .expect("binary must execute");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if stdout.contains("Protection state: FAILED") && stdout.contains("SENTINEL running: no") {
+            observed_failure = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        observed_failure,
+        "SENTINEL must fail closed and report FAILED after configuration becomes invalid"
+    );
+
+    let recovered = fs::read_to_string(&config_path)
+        .expect("configuration must be readable")
+        .replace(
+            "health_check_interval_ms = 0",
+            "health_check_interval_ms = 50",
+        );
+    fs::write(&config_path, recovered).expect("test must restore configuration");
+    assert_success(
+        &state,
+        &["sentinel", "start"],
+        &[
+            "SENTINEL started and verified.",
+            "Protection state: DEGRADED",
+        ],
+    );
+    assert_success(
+        &state,
+        &["sentinel", "stop"],
+        &["SENTINEL controlled shutdown verified."],
+    );
+}
+
+#[test]
+fn corrupted_event_store_is_detected_by_terminal_verification() {
+    let state = TemporaryState::new("event-corruption");
+    assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
+    assert_success(
+        &state,
+        &["sentinel", "start"],
+        &[
+            "SENTINEL started and verified.",
+            "Protection state: DEGRADED",
+        ],
+    );
+    assert_success(
+        &state,
+        &["sentinel", "stop"],
+        &["SENTINEL controlled shutdown verified."],
+    );
+    let event_path = state.path.join("events/events.log");
+    let original = fs::read_to_string(&event_path).expect("event store must be readable");
+    let corrupted = original.replace(
+        "sha256:",
+        "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    );
+    assert_ne!(original, corrupted);
+    fs::write(&event_path, corrupted).expect("test must corrupt event store");
+    let output = state
+        .command(&["events", "verify"])
+        .output()
+        .expect("binary must execute");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("event store verification failed"));
+}
+
+#[test]
+fn authentication_commands_are_truthful_when_no_events_exist() {
+    let state = TemporaryState::new("auth-empty");
+    assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
+    assert_success(
+        &state,
+        &["auth", "history", "10"],
+        &["No persisted authentication events."],
+    );
+    assert_success(
+        &state,
+        &["auth", "investigate"],
+        &["No repeated failed-authentication finding at threshold 3 within 300 seconds."],
+    );
 }
 
 #[test]

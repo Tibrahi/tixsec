@@ -1,0 +1,324 @@
+use crate::core::config::Config;
+use crate::core::dbus::SystemdClient;
+use crate::core::error::{Error, Result};
+use crate::core::profile::MachineProfile;
+use crate::core::sentinel::SentinelSupervisor;
+use crate::core::storage::{
+    current_effective_uid, from_explicit_root, write_atomic_with_mode,
+    write_binary_atomic_with_mode, StatePaths,
+};
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::{Duration, SystemTime};
+
+pub const UNIT_NAME: &str = "tixsec-sentinel.service";
+const SYSTEM_UNIT_PATH: &str = "/etc/systemd/system/tixsec-sentinel.service";
+const INSTALLED_BINARY_PATH: &str = "/usr/local/sbin/tixsec";
+const SYSTEM_STATE_ROOT: &str = "/var/lib/tixsec";
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServiceInstallReport {
+    pub binary_installed: bool,
+    pub unit_installed: bool,
+    pub unit_enabled: bool,
+    pub manager_reload_verified: bool,
+    pub engine_started: bool,
+    pub engine_pid: Option<i32>,
+}
+
+impl ServiceInstallReport {
+    fn partial(binary_installed: bool, unit_installed: bool, unit_enabled: bool) -> Self {
+        ServiceInstallReport {
+            binary_installed,
+            unit_installed,
+            unit_enabled,
+            manager_reload_verified: false,
+            engine_started: false,
+            engine_pid: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServiceStatus {
+    pub unit_installed: bool,
+    pub unit_matches_expected: bool,
+    pub unit_enabled: bool,
+    pub binary_installed: bool,
+    pub binary_matches_source: bool,
+    pub engine_running: bool,
+    pub engine_state: String,
+}
+
+pub struct ServiceManager;
+
+impl ServiceManager {
+    pub fn unit_definition() -> String {
+        format!(
+            "[Unit]\nDescription=TIXSEC SENTINEL Background Security Engine\nAfter=local-fs.target\n\n[Service]\nType=simple\nUser=root\nGroup=root\nUMask=0077\nExecStart={INSTALLED_BINARY_PATH} sentinel run\nEnvironment=TIXSEC_STATE_DIR={SYSTEM_STATE_ROOT}\nRestart=on-failure\nRestartSec=2s\nTimeoutStopSec=10s\nKillSignal=SIGTERM\nNoNewPrivileges=true\nPrivateTmp=true\nPrivateDevices=true\nProtectSystem=strict\nProtectHome=true\nProtectKernelTunables=true\nProtectKernelModules=true\nProtectControlGroups=true\nRestrictSUIDSGID=true\nLockPersonality=true\nMemoryDenyWriteExecute=true\nReadWritePaths={SYSTEM_STATE_ROOT}\nLimitNOFILE=65535\n\n[Install]\nWantedBy=multi-user.target\n"
+        )
+    }
+
+    pub fn install(replace: bool) -> Result<ServiceInstallReport> {
+        if std::env::var_os("TIXSEC_STATE_DIR").is_some() {
+            return Err(Error::invalid_argument(
+                "system service installation cannot use TIXSEC_STATE_DIR; unset it to install the native system service",
+            ));
+        }
+        require_root()?;
+        let state_paths = from_explicit_root(PathBuf::from(SYSTEM_STATE_ROOT));
+        initialize_system_state(&state_paths)?;
+
+        let source_binary = std::env::current_exe()
+            .map_err(|error| Error::io("failed to resolve source TIXSEC binary", error))?;
+        let source_bytes = fs::read(&source_binary)
+            .map_err(|error| Error::io("failed to read source TIXSEC binary", error))?;
+        let installed_binary = Path::new(INSTALLED_BINARY_PATH);
+        let binary_changed = replace_or_verify_binary(installed_binary, &source_bytes, replace)?;
+        let expected_unit = Self::unit_definition();
+        let unit_path = Path::new(SYSTEM_UNIT_PATH);
+        let unit_changed = replace_or_verify_text(unit_path, &expected_unit, replace)?;
+        let enable_path =
+            Path::new("/etc/systemd/system/multi-user.target.wants/tixsec-sentinel.service");
+        let enabled_changed = enable_unit(unit_path, enable_path, replace)?;
+        let mut report =
+            ServiceInstallReport::partial(binary_changed, unit_changed, enabled_changed);
+
+        let mut manager = SystemdClient::connect_private()?;
+        manager.reload()?;
+        report.manager_reload_verified = true;
+        manager.restart_unit(UNIT_NAME)?;
+        wait_for_engine_start(&state_paths)?;
+        let status = SentinelSupervisor::observe(&state_paths)?;
+        if !status.running || status.state != "DEGRADED" {
+            return Err(Error::lifecycle(
+                "systemd reported a start request but SENTINEL did not reach verified DEGRADED state",
+            ));
+        }
+        report.engine_started = true;
+        report.engine_pid = status.pid;
+        Ok(report)
+    }
+
+    pub fn uninstall() -> Result<()> {
+        if std::env::var_os("TIXSEC_STATE_DIR").is_some() {
+            return Err(Error::invalid_argument(
+                "system service removal cannot use TIXSEC_STATE_DIR",
+            ));
+        }
+        require_root()?;
+        let state_paths = from_explicit_root(PathBuf::from(SYSTEM_STATE_ROOT));
+        let mut manager = SystemdClient::connect_private()?;
+        manager.stop_unit(UNIT_NAME)?;
+        wait_for_engine_stop(&state_paths)?;
+        remove_enabled_link()?;
+        match fs::remove_file(SYSTEM_UNIT_PATH) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(Error::io("failed to remove TIXSEC system unit", error));
+            }
+        }
+        manager.reload()?;
+        Ok(())
+    }
+
+    pub fn inspect() -> Result<ServiceStatus> {
+        let expected_unit = Self::unit_definition();
+        let unit_text = fs::read_to_string(SYSTEM_UNIT_PATH).ok();
+        let unit_installed = unit_text.is_some();
+        let unit_matches_expected = unit_text.as_deref() == Some(expected_unit.as_str());
+        let enable_path =
+            Path::new("/etc/systemd/system/multi-user.target.wants/tixsec-sentinel.service");
+        let unit_enabled = fs::read_link(enable_path)
+            .map(|target| target == Path::new(SYSTEM_UNIT_PATH))
+            .unwrap_or(false);
+        let source_binary = std::env::current_exe()
+            .map_err(|error| Error::io("failed to resolve source TIXSEC binary", error))?;
+        let source_bytes = fs::read(&source_binary)
+            .map_err(|error| Error::io("failed to read source TIXSEC binary", error))?;
+        let installed_bytes = fs::read(INSTALLED_BINARY_PATH).ok();
+        let binary_installed = installed_bytes.is_some();
+        let binary_matches_source = installed_bytes.as_deref() == Some(source_bytes.as_slice());
+        let state_paths = if std::env::var_os("TIXSEC_STATE_DIR").is_some() {
+            StatePaths::resolve()?
+        } else {
+            from_explicit_root(PathBuf::from(SYSTEM_STATE_ROOT))
+        };
+        let engine = SentinelSupervisor::observe(&state_paths)?;
+        Ok(ServiceStatus {
+            unit_installed,
+            unit_matches_expected,
+            unit_enabled,
+            binary_installed,
+            binary_matches_source,
+            engine_running: engine.running,
+            engine_state: engine.state,
+        })
+    }
+}
+
+fn require_root() -> Result<()> {
+    let uid = current_effective_uid()?.ok_or_else(|| {
+        Error::permission("unable to determine effective UID for service management")
+    })?;
+    if uid != 0 {
+        return Err(Error::permission(
+            "native Linux system service management requires root privileges",
+        ));
+    }
+    Ok(())
+}
+
+fn initialize_system_state(paths: &StatePaths) -> Result<()> {
+    paths.ensure_root()?;
+    Config::initialize(&paths.config)?;
+    MachineProfile::initialize(&paths.profile)?;
+    Ok(())
+}
+
+fn replace_or_verify_binary(path: &Path, source: &[u8], replace: bool) -> Result<bool> {
+    if let Some(existing) = fs::read(path).ok() {
+        if existing == source {
+            return Ok(false);
+        }
+        if !replace {
+            return Err(Error::lifecycle(
+                "installed TIXSEC binary differs from this build; use --replace to replace it",
+            ));
+        }
+    }
+    write_binary_atomic_with_mode(path, source, 0o750)?;
+    set_owner_mode(path, 0o750)?;
+    Ok(true)
+}
+
+fn replace_or_verify_text(path: &Path, expected: &str, replace: bool) -> Result<bool> {
+    if let Some(existing) = fs::read_to_string(path).ok() {
+        if existing == expected {
+            return Ok(false);
+        }
+        if !replace {
+            return Err(Error::lifecycle(
+                "installed TIXSEC service unit differs from this version; use --replace to replace it",
+            ));
+        }
+    }
+    write_atomic_with_mode(path, expected, 0o644)?;
+    Ok(true)
+}
+
+fn enable_unit(unit_path: &Path, enable_path: &Path, replace: bool) -> Result<bool> {
+    if let Some(existing) = fs::read_link(enable_path).ok() {
+        if existing == unit_path {
+            return Ok(false);
+        }
+        if !replace {
+            return Err(Error::lifecycle(
+                "TIXSEC service enablement link differs from this version; use --replace to replace it",
+            ));
+        }
+        fs::remove_file(enable_path).map_err(|error| {
+            Error::io("failed to remove existing service enablement link", error)
+        })?;
+    } else if enable_path.symlink_metadata().is_ok() {
+        return Err(Error::lifecycle(
+            "TIXSEC service enablement path exists but is not a symbolic link",
+        ));
+    }
+    if let Some(parent) = enable_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| Error::io("failed to create service enablement directory", error))?;
+    }
+    std::os::unix::fs::symlink(unit_path, enable_path)
+        .map_err(|error| Error::io("failed to enable TIXSEC service", error))?;
+    Ok(true)
+}
+
+fn remove_enabled_link() -> Result<()> {
+    let enable_path =
+        Path::new("/etc/systemd/system/multi-user.target.wants/tixsec-sentinel.service");
+    match fs::remove_file(enable_path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Error::io(
+            "failed to remove TIXSEC service enablement link",
+            error,
+        )),
+    }
+}
+
+fn set_owner_mode(path: &Path, mode: u32) -> Result<()> {
+    let metadata = fs::metadata(path)
+        .map_err(|error| Error::io("failed to inspect installed service file", error))?;
+    if metadata.uid() != 0 {
+        return Err(Error::permission(
+            "installed service file is not owned by root",
+        ));
+    }
+    let mut permissions = metadata.permissions();
+    permissions.set_mode(mode);
+    fs::set_permissions(path, permissions)
+        .map_err(|error| Error::io("failed to secure installed service file", error))?;
+    Ok(())
+}
+
+fn wait_for_engine_start(paths: &StatePaths) -> Result<()> {
+    let deadline = SystemTime::now() + START_TIMEOUT;
+    while SystemTime::now() < deadline {
+        if let Ok(status) = SentinelSupervisor::observe(paths) {
+            if status.running && status.state == "DEGRADED" {
+                return Ok(());
+            }
+        }
+        sleep(Duration::from_millis(50));
+    }
+    Err(Error::lifecycle(
+        "SENTINEL did not reach verified DEGRADED state after native systemd start",
+    ))
+}
+
+fn wait_for_engine_stop(paths: &StatePaths) -> Result<()> {
+    let deadline = SystemTime::now() + STOP_TIMEOUT;
+    while SystemTime::now() < deadline {
+        if let Ok(status) = SentinelSupervisor::observe(paths) {
+            if !status.running {
+                return Ok(());
+            }
+        }
+        sleep(Duration::from_millis(50));
+    }
+    Err(Error::lifecycle(
+        "SENTINEL did not stop after native systemd stop request",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_definition_is_deterministic_and_native() {
+        let unit = ServiceManager::unit_definition();
+        assert_eq!(unit, ServiceManager::unit_definition());
+        assert!(unit.contains("ExecStart=/usr/local/sbin/tixsec sentinel run"));
+        assert!(unit.contains("Environment=TIXSEC_STATE_DIR=/var/lib/tixsec"));
+        assert!(unit.contains("WantedBy=multi-user.target"));
+        assert!(!unit.contains("systemctl"));
+    }
+
+    #[test]
+    fn partial_install_report_does_not_claim_start() {
+        let report = ServiceInstallReport::partial(true, true, true);
+        assert!(report.binary_installed);
+        assert!(report.unit_installed);
+        assert!(report.unit_enabled);
+        assert!(!report.manager_reload_verified);
+        assert!(!report.engine_started);
+        assert_eq!(report.engine_pid, None);
+    }
+}

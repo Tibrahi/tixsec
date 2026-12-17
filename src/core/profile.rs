@@ -259,24 +259,39 @@ fn passwd_entry(uid: Option<u32>) -> Option<Vec<String>> {
 fn monitoring_capabilities() -> Vec<Capability> {
     vec![
         Capability {
-            name: "process monitoring",
+            name: "initial process observation",
+            implemented: true,
+            phase: 3,
+        },
+        Capability {
+            name: "initial network observation",
+            implemented: true,
+            phase: 3,
+        },
+        Capability {
+            name: "authentication source probing",
+            implemented: true,
+            phase: 3,
+        },
+        Capability {
+            name: "OpenSSH sshd authentication monitoring",
+            implemented: true,
+            phase: 5,
+        },
+        Capability {
+            name: "process lifecycle monitoring",
             implemented: false,
             phase: 6,
         },
         Capability {
-            name: "file monitoring",
+            name: "file integrity monitoring",
             implemented: false,
             phase: 7,
         },
         Capability {
-            name: "network monitoring",
+            name: "network policy evaluation",
             implemented: false,
             phase: 8,
-        },
-        Capability {
-            name: "authentication monitoring",
-            implemented: false,
-            phase: 5,
         },
     ]
 }

@@ -1,6 +1,13 @@
+pub mod auth;
 pub mod config;
+pub mod dbus;
 pub mod error;
+pub mod events;
 pub mod lifecycle;
+pub mod observation;
 pub mod profile;
+pub mod sentinel;
+pub mod service;
+pub mod sha256;
 pub mod storage;
 pub mod subsystem;

@@ -4,91 +4,81 @@
 
 **Status: complete**
 
-Deliverables:
-
-- Full specification review.
-- Architecture specification.
-- Linux capability assessment.
-- Risk register.
-- Requirement traceability.
-- Phase-by-phase plan.
-
 ## Phase 1 — Rust foundation
 
-**Status: complete**
-
-Implemented:
-
-- Native Rust binary with no third-party crates.
-- Core error model.
-- Core application lifecycle.
-- Strict configuration parsing, validation, and atomic replacement.
-- Local state path resolution.
-- Actual Linux machine profile.
-- Actual administrator profile.
-- Initial terminal interface.
-- Explicit not-implemented health reporting.
-- Unit and integration tests.
-
-Acceptance: the application builds with Rust 1.100.1, uses no third-party crates, and tests pass.
+**Status: complete and accepted**
 
 ## Phase 2 — SENTINEL background engine
 
-**Status: not started**
+**Status: implemented; privileged service validation pending**
 
-Required work:
+Implemented:
 
-- Independent background process lifecycle.
-- Native Linux service installation/startup integration.
-- Health monitoring.
-- Controlled shutdown and restart.
-- Failure and restart reporting.
-- Exact tests proving operation independent of the terminal/dashboard.
+- Independent SENTINEL process.
+- Native session detachment and signal handling.
+- Identity verification.
+- Health monitoring and failure records.
+- Controlled shutdown and recovery.
+- Native systemd D-Bus integration and service definition.
 
-## Phase 3 — Event collection
+Remaining:
 
-**Status: not started**
+- Root service installation/start validation.
+- Reboot startup validation.
+- Controlled service uninstall validation.
 
-Required work:
+## Phase 3 — Real Linux event collectors and monitoring-gap reporting
 
-- Initial Linux collectors.
-- Native source availability probes.
-- Real observations only.
-- Collector degradation and monitoring-gap records.
-- Source-specific integration tests.
+**Status: complete as initial snapshot collector layer**
+
+Implemented:
+
+- Real process snapshot collection from `/proc`.
+- Real network snapshot collection from `/proc/net/tcp` and `/proc/net/tcp6`.
+- Authentication source availability probing.
+- Collector health and observation counts.
+- Last-success tracking.
+- Explicit monitoring-gap reporting.
+- SENTINEL interval integration.
+- Terminal collector status reporting.
+- Snapshot-visibility limitations.
+
+Explicit limitations:
+
+- Snapshot polling can miss short-lived process and network changes.
+- Authentication events are not parsed until Phase 5.
+- Observations are not persisted until Phase 4.
 
 ## Phase 4 — Event normalization and storage
 
-**Status: not started**
+**Status: complete**
 
-Required work:
+Implemented unified event records, stable IDs, SHA-256 per-record integrity, append storage, restart recovery, interrupted-tail preservation, and corruption reporting.
 
-- Unified event contract.
-- Original observation preservation.
-- Sequence management.
-- Append-oriented local storage.
-- Restart recovery and integrity validation.
+## Phase 5 — Authentication monitoring
 
-## Phases 5–8 — Security observation
+**Status: complete for supported Linux authentication sources**
 
-**Status: not started**
+Implemented real `sshd` log parsing, native `wtmp`/`btmp` record parsing, persistent tailing, authentication event persistence, and deterministic repeated-failure investigation. Other authentication services and syslog year normalization remain limitations.
 
-Sequence: authentication, process, file, network. Each phase must use actual observations and explicitly prove collection and attribution limitations.
-
-## Phase 9–13 — Detection through response
+## Phases 6–8 — Security observation
 
 **Status: not started**
 
-Sequence: deterministic rules, correlation, footprint reconstruction, forensic evidence, verified enforcement. Detections and response states must be reproducible and evidence-backed.
+Sequence: authentication, process lifecycle, file integrity, network policy. Each phase must use real observations and report attribution and coverage limits.
 
-## Phase 14–15 — Interfaces
-
-**Status: not started**
-
-The desktop must present actual SENTINEL data and cannot control engine lifecycle. Terminal management must become complete before release.
-
-## Phase 16–18 — Validation, release, and cross-platform expansion
+## Phases 9–13 — Detection through response
 
 **Status: not started**
 
-Security validation, release preparation, Linux release, then separately validated Windows/macOS integrations.
+Sequence: deterministic rules, correlation, footprint reconstruction, forensic evidence, verified enforcement.
+
+## Phases 14–15 — Interfaces
+
+**Status: not started**
+
+The desktop will be built only after real backend capabilities exist. It must display actual SENTINEL data and cannot control engine lifecycle.
+
+## Phases 16–18 — Validation, release, and cross-platform expansion
+
+**Status: not started**
