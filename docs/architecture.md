@@ -168,3 +168,10 @@ Syslog timestamps without a year are not fabricated: collected time is used and 
 Process instances are identified by boot ID, PID, and kernel start-time ticks. Snapshot comparison records discovery, appearance, absence, identity change, attribute change, and parent relationships. Absence is never mislabeled as termination proof.
 
 The kernel supports Linux process-connector events, but the current non-root session cannot open the connector socket. TIXSEC reports this as a monitoring gap and continues using `/proc` snapshots until privileged connector ingestion is implemented and validated.
+
+
+## 10. Network observation and policy evaluation
+
+SENTINEL reads real TCP and IPv6 TCP connection records from `/proc/net/tcp` and `/proc/net/tcp6`. Socket inodes are correlated with `/proc/<pid>/fd/*` to associate a connection with stable process-instance evidence when both are simultaneously visible.
+
+Network policy is stored in `config/network-policy.conf`. Rules are deterministic and first-match. A `deny` result is recorded as an observed policy violation but does not manipulate traffic. Every network policy event explicitly records `enforcement=false`.

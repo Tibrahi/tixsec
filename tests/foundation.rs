@@ -169,6 +169,7 @@ fn profile_contains_actual_operating_system_observation_fields() {
             "Local authority:",
             "initial process observation: implemented",
             "initial network observation: implemented",
+            "network observation and policy evaluation: implemented",
             "OpenSSH sshd authentication monitoring: implemented",
         ],
     );
@@ -540,6 +541,89 @@ fn corrupted_event_store_is_detected_by_terminal_verification() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("event store verification failed"));
+}
+
+#[ignore = "this sandbox denies local TCP socket creation; run outside the sandbox to validate real network observation"]
+#[test]
+fn real_network_connections_are_observed_associated_and_policy_evaluated() {
+    let state = TemporaryState::new("network-observation");
+    assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
+    let protected = state.path.join("protected.conf");
+    fs::write(&protected, b"initial").expect("test file must be written");
+    let config_path = state.path.join("config/settings.conf");
+    let configured = fs::read_to_string(&config_path)
+        .expect("configuration must be readable")
+        .replace("health_check_interval_ms = 1000", "health_check_interval_ms = 50")
+        .replace(
+            "protected_paths = /etc/passwd,/etc/shadow,/etc/sudoers,/etc/ssh/sshd_config,/etc/systemd/system",
+            &format!("protected_paths = {}", protected.display()),
+        );
+    fs::write(&config_path, configured).expect("test must configure protected path");
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("test listener must bind");
+    let address = listener
+        .local_addr()
+        .expect("test listener address must be available");
+    let accept_task = std::thread::spawn(move || {
+        let _ = listener.accept();
+    });
+    let client = std::net::TcpStream::connect(address).expect("test client must connect");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
+    assert_success(
+        &state,
+        &["sentinel", "start"],
+        &[
+            "SENTINEL started and verified.",
+            "Protection state: DEGRADED",
+        ],
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_success(
+        &state,
+        &["sentinel", "stop"],
+        &["SENTINEL controlled shutdown verified."],
+    );
+    drop(client);
+    accept_task.join().expect("test accept task must complete");
+
+    let events = fs::read_to_string(state.path.join("events/events.log"))
+        .expect("event store must be readable");
+    assert!(
+        events.contains("network_snapshot"),
+        "real network connection must be observed"
+    );
+    assert!(
+        events.contains("network_connection_evaluated"),
+        "network policy evaluation must be persisted"
+    );
+    assert!(
+        events.contains("proc_fd_socket_inode_direct_observation"),
+        "network socket must be associated with a process through /proc fd evidence"
+    );
+    assert!(events.contains("pid:") && events.contains("/start:"));
+    assert_success(
+        &state,
+        &["network", "status"],
+        &[
+            "Network policy version: 1",
+            "Network policy rules: 1",
+            "Network policy enforcement: no (observation-only)",
+        ],
+    );
+    assert_success(
+        &state,
+        &["network", "policy", "validate"],
+        &[
+            "Network policy is valid.",
+            "Enforcement: no (observation-only).",
+        ],
+    );
+    assert_success(
+        &state,
+        &["network", "history", "10"],
+        &["Category: network_snapshot", "Category: network_policy"],
+    );
 }
 
 #[test]

@@ -3,6 +3,7 @@ use crate::core::config::Config;
 use crate::core::error::{Error, Result};
 use crate::core::events::{render_event_summary, EventStore};
 use crate::core::lifecycle::{Application, ProtectionState};
+use crate::core::network_policy::NetworkPolicy;
 use crate::core::profile::{AdministratorProfile, MachineProfile, PRODUCT_NAME, PRODUCT_VERSION};
 use crate::core::sentinel::{SentinelEngine, SentinelSupervisor};
 use crate::core::service::ServiceManager;
@@ -26,6 +27,10 @@ Usage:
   tixsec events status
   tixsec events verify
   tixsec events tail <count>
+  tixsec network status
+  tixsec network policy show
+  tixsec network policy validate
+  tixsec network history <count>
   tixsec file history <count>
   tixsec process history <count>
   tixsec process ancestry <identity>
@@ -98,6 +103,37 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             ensure_installed(&mut application)?;
             let paths = application.paths().clone();
             SentinelEngine::run(paths)?;
+            0
+        }
+        "network" if arguments.len() == 2 && arguments[1] == "status" => {
+            print_network_status()?;
+            0
+        }
+        "network" if arguments.len() == 3 && arguments[1] == "policy" && arguments[2] == "show" => {
+            let application = Application::new()?;
+            let policy = NetworkPolicy::load(&application.paths().network_policy)?;
+            print!("{}", policy.render());
+            0
+        }
+        "network"
+            if arguments.len() == 3 && arguments[1] == "policy" && arguments[2] == "validate" =>
+        {
+            let application = Application::new()?;
+            NetworkPolicy::load(&application.paths().network_policy)?;
+            println!("Network policy is valid.");
+            println!("Enforcement: no (observation-only).");
+            0
+        }
+        "network" if arguments.len() == 3 && arguments[1] == "history" => {
+            let count = arguments[2].parse::<usize>().map_err(|_| {
+                Error::invalid_argument("network history count must be a positive integer")
+            })?;
+            if count == 0 || count > 1000 {
+                return Err(Error::invalid_argument(
+                    "network history count must be between 1 and 1000",
+                ));
+            }
+            print_network_history(count)?;
             0
         }
         "file" if arguments.len() == 3 && arguments[1] == "history" => {
@@ -352,6 +388,52 @@ fn print_collectors(status: &crate::core::sentinel::SentinelStatus) {
             println!("  - {gap}");
         }
     }
+}
+
+fn print_network_status() -> Result<()> {
+    let application = Application::new()?;
+    let sentinel = SentinelSupervisor::observe(application.paths())?;
+    let policy = NetworkPolicy::load(&application.paths().network_policy)?;
+    println!("Network policy version: {}", policy.version);
+    println!("Network policy rules: {}", policy.rules.len());
+    println!("Network policy enforcement: no (observation-only)");
+    let collector = sentinel
+        .collectors
+        .iter()
+        .find(|collector| collector.id == "network");
+    if let Some(collector) = collector {
+        println!("Network collector: {}", collector.state.label());
+        println!("Network observations: {}", collector.observations);
+        println!("Network source: {}", collector.source);
+        println!("Network detail: {}", collector.detail);
+        if let Some(gap) = &collector.monitoring_gap {
+            println!("Network monitoring gap: {gap}");
+        }
+    } else {
+        println!("Network collector: unavailable");
+    }
+    Ok(())
+}
+
+fn print_network_history(count: usize) -> Result<()> {
+    let application = Application::new()?;
+    let store = EventStore::open(&application.paths().events)?;
+    let records = store.read_all()?;
+    let network_events = records
+        .into_iter()
+        .filter(|record| {
+            record.category == "network_snapshot" || record.category == "network_policy"
+        })
+        .collect::<Vec<_>>();
+    if network_events.is_empty() {
+        println!("No persisted network events.");
+        return Ok(());
+    }
+    for record in network_events.iter().rev().take(count).rev() {
+        print!("{}", render_event_summary(record));
+        println!("  Original: {}", record.original);
+    }
+    Ok(())
 }
 
 fn print_file_history(count: usize) -> Result<()> {

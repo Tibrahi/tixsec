@@ -1,6 +1,7 @@
 use crate::core::config::Config;
 use crate::core::dbus::SystemdClient;
 use crate::core::error::{Error, Result};
+use crate::core::network_policy::NetworkPolicy;
 use crate::core::profile::MachineProfile;
 use crate::core::sentinel::SentinelSupervisor;
 use crate::core::storage::{
@@ -178,6 +179,7 @@ fn initialize_system_state(paths: &StatePaths) -> Result<()> {
     paths.ensure_root()?;
     Config::initialize(&paths.config)?;
     MachineProfile::initialize(&paths.profile)?;
+    NetworkPolicy::initialize(&paths.network_policy)?;
     Ok(())
 }
 

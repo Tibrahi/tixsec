@@ -13,6 +13,8 @@
 | R-07A | File-change process attribution is unavailable | Investigation may not identify the actor | High | Never infer actor; process field remains unavailable until reliable native attribution exists |
 | R-07B | inotify queue overflow or scoped-path gaps | Transient file changes may be missed | Medium | Report overflow and scope gaps explicitly; expand configured protected paths only under policy |
 | R-08 | Interrupted event writes may corrupt future storage | Evidence loss | Medium | Phase 4 must implement append recovery and corruption detection |
+| R-08A | Snapshot network polling can miss short-lived connections | Incomplete network footprint | High | Explicit gap remains; evaluate netlink event ingestion before claiming complete visibility |
+| R-08B | Network policy denial is observation-only | Users may expect blocking | Medium-High | Status and event records explicitly state enforcement=false |
 | R-09 | Zero third-party crates increases native integration complexity | Schedule/protocol risk | High | D-Bus and collectors are implemented directly and tested |
 | R-10 | Desktop implementation under zero-library constraints is difficult | Phase 14 delay | High | Dashboard deferred until real security backend is implemented |
 | R-11 | Event volume can exhaust storage or memory | Engine failure | Medium | Bounded queues, overflow accounting, and explicit degradation in later phases |

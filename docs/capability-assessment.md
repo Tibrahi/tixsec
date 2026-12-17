@@ -26,6 +26,8 @@ This assessment is Linux-first. No capability is considered operational beyond i
 | Protected-file integrity monitoring | Metadata + streaming SHA-256 + configured paths | Implemented and tested |
 | Native file change events | Linux inotify | Implemented and tested |
 | File history persistence | Unified event store | Implemented and tested |
+| Network process association | `/proc/net/*` inode + `/proc/<pid>/fd/*` | Implemented and tested |
+| Network policy evaluation | Local deterministic policy engine | Implemented; observation-only |
 
 ## B. Current capability limitations
 
@@ -48,7 +50,8 @@ This assessment is Linux-first. No capability is considered operational beyond i
 | Authentication observation | Linux audit or supported authentication logs | Distribution and permission differences must be reported as gaps |
 | Process lifecycle events | Linux process-connector netlink (`CONFIG_PROC_EVENTS=y`) | Correct solution identified; privileged ingestion and validation remain pending |
 | File integrity | Protected-path metadata/content inspection, inotify-style APIs, or Linux audit | Process attribution is not guaranteed |
-| Network policy | `/proc/net/*`, netlink, native policy interfaces | Enforcement requires explicit authorization and verification |
+| Network policy | `/proc/net/*`, local deterministic policy engine | Observation/evaluation implemented; enforcement requires Phase 13 |
+| Netlink connection events | Native Linux netlink sockets | Potential future improvement to reduce snapshot gaps |
 | Deterministic rules | Rust-native rules and scenarios | Feasible without crates |
 | SHA-256 and hash chain | Rust-native implementation with official vectors | Feasible; requires extensive validation |
 | Enforcement | Native process/network/OS restrictions | Requires root and result verification |

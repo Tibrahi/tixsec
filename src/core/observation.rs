@@ -137,6 +137,8 @@ pub struct NetworkObservation {
     pub state: String,
     pub uid: Option<u32>,
     pub inode: Option<u64>,
+    pub process_associations: Vec<String>,
+    pub association_quality: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -220,7 +222,7 @@ impl CollectorSet {
 
     pub fn collect(&mut self, now: u64) -> ObservationBatch {
         let (processes, process_status) = self.process.collect();
-        let (network, network_status) = self.network.collect();
+        let (network, network_status) = self.network.collect_with_processes(&processes);
         let (authentication, authentication_status) = self.authentication.collect();
         let (file_events, file_status) = self.file.collect(now);
         ObservationBatch {
@@ -421,7 +423,10 @@ impl NetworkCollector {
         }
     }
 
-    fn collect(&self) -> (Vec<NetworkObservation>, CollectorStatus) {
+    fn collect_with_processes(
+        &self,
+        processes: &[ProcessObservation],
+    ) -> (Vec<NetworkObservation>, CollectorStatus) {
         let attempted = unix_now();
         let mut observations = Vec::new();
         let mut readable_sources = 0u64;
@@ -436,7 +441,10 @@ impl NetworkCollector {
                             continue;
                         }
                         match parse_network_line(line, protocol) {
-                            Ok(observation) => observations.push(observation),
+                            Ok(mut observation) => {
+                                associate_network_process(&mut observation, processes);
+                                observations.push(observation);
+                            }
                             Err(_) => skipped += 1,
                         }
                     }
@@ -444,9 +452,13 @@ impl NetworkCollector {
                 Err(_) => failed_sources += 1,
             }
         }
+        let associated_count = observations
+            .iter()
+            .filter(|observation| !observation.process_associations.is_empty())
+            .count();
         let state = if readable_sources == 0 {
             CollectorState::Unavailable
-        } else if failed_sources > 0 || skipped > 0 {
+        } else if failed_sources > 0 || skipped > 0 || associated_count < observations.len() {
             CollectorState::Degraded
         } else {
             CollectorState::Operational
@@ -473,6 +485,13 @@ impl NetworkCollector {
                 "{skipped} network records could not be parsed; network visibility is partial"
             ));
         }
+        if associated_count < observations.len() {
+            gaps.push(format!(
+                "{} of {} network observations could not be associated with a process through /proc socket inodes",
+                observations.len() - associated_count,
+                observations.len()
+            ));
+        }
         let detail = if readable_sources == 0 {
             "no network source file could be read".to_owned()
         } else if failed_sources > 0 || skipped > 0 {
@@ -481,7 +500,11 @@ impl NetworkCollector {
                 observations.len()
             )
         } else {
-            format!("{} network records observed", observations.len())
+            format!(
+                "{} network records observed; {} process-associated",
+                observations.len(),
+                associated_count
+            )
         };
         let observation_count = observations.len() as u64;
         (
@@ -507,6 +530,52 @@ impl NetworkCollector {
     }
 }
 
+fn associate_network_process(
+    observation: &mut NetworkObservation,
+    processes: &[ProcessObservation],
+) {
+    let Some(inode) = observation.inode else {
+        observation.association_quality = "socket_inode_unavailable".to_owned();
+        return;
+    };
+    let mut associations = Vec::new();
+    for process in processes {
+        let fd_directory = PathBuf::from("/proc")
+            .join(process.pid.to_string())
+            .join("fd");
+        let Ok(entries) = fs::read_dir(&fd_directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(link) = fs::read_link(entry.path()) else {
+                continue;
+            };
+            let link_text = link.to_string_lossy();
+            if let Some(socket_inode) = link_text.strip_prefix("socket:[") {
+                let Some(socket_inode) = socket_inode.strip_suffix(']') else {
+                    continue;
+                };
+                if socket_inode.parse::<u64>().ok() == Some(inode) {
+                    associations.push(format!(
+                        "pid:{}/start:{}/exe:{}",
+                        process.pid,
+                        process.start_time_ticks,
+                        process.executable.as_deref().unwrap_or("unavailable")
+                    ));
+                }
+            }
+        }
+    }
+    if associations.is_empty() {
+        observation.association_quality = "no_matching_proc_fd_socket_inode".to_owned();
+    } else {
+        associations.sort();
+        associations.dedup();
+        observation.association_quality = "proc_fd_socket_inode_direct_observation".to_owned();
+        observation.process_associations = associations;
+    }
+}
+
 fn parse_network_line(line: &str, protocol: &str) -> Result<NetworkObservation> {
     let fields: Vec<&str> = line.split_whitespace().collect();
     if fields.len() < 10 {
@@ -527,6 +596,8 @@ fn parse_network_line(line: &str, protocol: &str) -> Result<NetworkObservation> 
         state,
         uid,
         inode,
+        process_associations: Vec::new(),
+        association_quality: "not_evaluated".to_owned(),
     })
 }
 
@@ -1026,6 +1097,7 @@ mod tests {
         assert_eq!(observation.uid, Some(1000));
         assert_eq!(observation.inode, Some(12345));
         assert!(observation.raw.contains("0100007F:1F90"));
+        assert!(observation.process_associations.is_empty());
     }
 
     #[test]
@@ -1044,7 +1116,7 @@ mod tests {
             PathBuf::from("/definitely/not/a/tcp/source"),
             PathBuf::from("/definitely/not/a/tcp6/source"),
         );
-        let (observations, status) = collector.collect();
+        let (observations, status) = collector.collect_with_processes(&[]);
         assert!(observations.is_empty());
         assert_eq!(status.state, CollectorState::Unavailable);
         assert!(status.monitoring_gap.is_some());

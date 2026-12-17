@@ -289,8 +289,8 @@ fn monitoring_capabilities() -> Vec<Capability> {
             phase: 7,
         },
         Capability {
-            name: "network policy evaluation",
-            implemented: false,
+            name: "network observation and policy evaluation",
+            implemented: true,
             phase: 8,
         },
     ]

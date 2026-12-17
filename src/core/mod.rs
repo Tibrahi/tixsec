@@ -5,6 +5,7 @@ pub mod error;
 pub mod events;
 pub mod file_monitor;
 pub mod lifecycle;
+pub mod network_policy;
 pub mod observation;
 pub mod process_monitor;
 pub mod profile;

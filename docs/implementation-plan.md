@@ -75,7 +75,9 @@ Implemented metadata and streaming SHA-256 observations, native inotify event ca
 
 ## Phase 8 — Network observation and policy evaluation
 
-**Status: not started**
+**Status: complete for observation and policy evaluation**
+
+Implemented real connection observation, socket-inode process association, deterministic policy rules, and persistent policy decisions. Network enforcement remains Phase 13.
 
 Sequence: authentication, process lifecycle, file integrity, network policy. Each phase must use real observations and report attribution and coverage limits.
 

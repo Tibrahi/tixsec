@@ -1,6 +1,7 @@
 use crate::core::config::Config;
 use crate::core::error::{Error, Result};
 use crate::core::events::{EventInput, EventStore};
+use crate::core::network_policy::{NetworkPolicy, NetworkPolicyDecision};
 use crate::core::observation::{
     AuthenticationObservation, CollectorSet, CollectorStatus, NetworkObservation, ObservationBatch,
 };
@@ -211,6 +212,8 @@ pub struct SentinelEngine {
     event_store: Option<EventStore>,
     process_tracker: ProcessTracker,
     previous_network_fingerprints: HashSet<String>,
+    network_policy: Option<NetworkPolicy>,
+    network_policy_evaluations: HashSet<String>,
 }
 
 impl SentinelEngine {
@@ -239,6 +242,8 @@ impl SentinelEngine {
                 Err(error) => return Err(Error::lifecycle(error)),
             },
             previous_network_fingerprints: HashSet::new(),
+            network_policy: None,
+            network_policy_evaluations: HashSet::new(),
         };
         engine.write_pid_record()?;
         engine.write_health()?;
@@ -249,6 +254,12 @@ impl SentinelEngine {
         };
         if let Err(error) = MachineProfile::load(&engine.paths.profile) {
             return engine.fail(format!("machine profile load failed: {error}"));
+        }
+        match NetworkPolicy::load(&engine.paths.network_policy) {
+            Ok(policy) => engine.network_policy = Some(policy),
+            Err(error) => {
+                return engine.fail(format!("network policy load failed: {error}"));
+            }
         }
         match EventStore::open(&engine.paths.events) {
             Ok(store) => engine.event_store = Some(store),
@@ -310,6 +321,7 @@ impl SentinelEngine {
         let config = Config::load(&self.paths.config)?;
         config.validate()?;
         MachineProfile::load(&self.paths.profile)?;
+        self.network_policy = Some(NetworkPolicy::load(&self.paths.network_policy)?);
         self.observation_engine
             .update_file_targets(&config.protected_paths);
         let observations = self.observation_engine.collect(unix_now()?);
@@ -353,6 +365,22 @@ impl SentinelEngine {
             let fingerprint = network_fingerprint(observation);
             if !self.previous_network_fingerprints.contains(&fingerprint) {
                 self.append_event(network_event(observation, now))?;
+            }
+            let policy = self
+                .network_policy
+                .as_ref()
+                .ok_or_else(|| Error::lifecycle("network policy is not loaded"))?;
+            let evaluation_key =
+                format!("policy-version:{}:connection:{fingerprint}", policy.version);
+            if !self.network_policy_evaluations.contains(&evaluation_key) {
+                let decision = policy.evaluate(observation);
+                self.append_event(network_policy_event(
+                    observation,
+                    &decision,
+                    &self.paths.network_policy,
+                    now,
+                ))?;
+                self.network_policy_evaluations.insert(evaluation_key);
             }
         }
         let missing_network = self
@@ -695,7 +723,7 @@ impl SentinelSupervisor {
 
 fn network_fingerprint(observation: &NetworkObservation) -> String {
     format!(
-        "{}:{}:{}->{}:{}/state:{}/uid:{}/inode:{}",
+        "{}:{}:{}->{}:{}/state:{}/uid:{}/inode:{}/process:{}/association:{}",
         observation.protocol,
         observation.local_address,
         observation.local_port,
@@ -709,7 +737,9 @@ fn network_fingerprint(observation: &NetworkObservation) -> String {
         observation
             .inode
             .map(|value| value.to_string())
-            .unwrap_or_else(|| "unavailable".to_owned())
+            .unwrap_or_else(|| "unavailable".to_owned()),
+        observation.process_associations.join(","),
+        observation.association_quality
     )
 }
 
@@ -724,7 +754,11 @@ fn network_event(observation: &NetworkObservation, now: u64) -> EventInput {
             .uid
             .map(|value| format!("uid:{value}"))
             .unwrap_or_else(|| "unavailable".to_owned()),
-        process: "unavailable".to_owned(),
+        process: if observation.process_associations.is_empty() {
+            "unavailable".to_owned()
+        } else {
+            observation.process_associations.join(",")
+        },
         resource: format!(
             "{}:{}->{}:{}",
             observation.local_address,
@@ -734,7 +768,49 @@ fn network_event(observation: &NetworkObservation, now: u64) -> EventInput {
         ),
         operation: "connection_observed".to_owned(),
         result: observation.state.clone(),
-        original: observation.raw.clone(),
+        original: format!(
+            "{}; process_associations={}; association_quality={}",
+            observation.raw,
+            observation.process_associations.join(","),
+            observation.association_quality
+        ),
+    }
+}
+
+fn network_policy_event(
+    observation: &NetworkObservation,
+    decision: &NetworkPolicyDecision,
+    policy_path: &std::path::Path,
+    now: u64,
+) -> EventInput {
+    EventInput {
+        category: "network_policy".to_owned(),
+        source: policy_path.to_string_lossy().into_owned(),
+        observed_unix: now,
+        collected_unix: now,
+        quality: "deterministic_policy_evaluation;enforcement=false".to_owned(),
+        actor: observation
+            .uid
+            .map(|value| format!("uid:{value}"))
+            .unwrap_or_else(|| "unavailable".to_owned()),
+        process: if observation.process_associations.is_empty() {
+            "unavailable".to_owned()
+        } else {
+            observation.process_associations.join(",")
+        },
+        resource: format!(
+            "{}:{}->{}:{}",
+            observation.local_address,
+            observation.local_port,
+            observation.remote_address,
+            observation.remote_port
+        ),
+        operation: "network_connection_evaluated".to_owned(),
+        result: decision.result_label().to_owned(),
+        original: format!(
+            "rule_id={}; matched={}; reason={}; enforcement=false; note=policy denial is recorded only and does not manipulate traffic",
+            decision.rule_id, decision.matched, decision.reason
+        ),
     }
 }
 

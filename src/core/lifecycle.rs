@@ -1,5 +1,6 @@
 use crate::core::config::Config;
 use crate::core::error::{Error, Result};
+use crate::core::network_policy::NetworkPolicy;
 use crate::core::observation::CollectorState;
 use crate::core::profile::{AdministratorProfile, MachineProfile};
 use crate::core::sentinel::{sentinel_subsystem_status, SentinelStatus, SentinelSupervisor};
@@ -92,6 +93,7 @@ impl Application {
             self.paths.ensure_root()?;
             self.config = Some(Config::initialize(&self.paths.config)?);
             self.profile = Some(MachineProfile::initialize(&self.paths.profile)?);
+            NetworkPolicy::initialize(&self.paths.network_policy)?;
             Ok(())
         })();
         if let Err(error) = initialization {
