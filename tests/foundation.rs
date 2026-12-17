@@ -114,9 +114,10 @@ fn help_reports_unimplemented_future_capabilities() {
         &state,
         &["help"],
         &[
-            "Phase 3 integrates real Linux process and network collectors",
-            "tixsec sentinel start",
-            "monitoring-gap reporting",
+            "TIXSEC — simple commands",
+            "tixsec setup",
+            "tixsec dashboard",
+            "graphical desktop is not implemented yet",
         ],
     );
 }
@@ -294,6 +295,37 @@ fn native_service_install_refuses_temporary_state_directory() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("cannot use TIXSEC_STATE_DIR"));
     assert!(!state.path.join("service-install-attempted").exists());
+}
+
+#[test]
+fn short_setup_dashboard_and_start_stop_commands_work() {
+    let state = TemporaryState::new("simple-commands");
+    assert_success(
+        &state,
+        &["setup"],
+        &[
+            "TIXSEC local state initialized.",
+            "SENTINEL started and verified.",
+            "Local setup complete.",
+            "Protection: DEGRADED",
+        ],
+    );
+    assert_success(
+        &state,
+        &["dashboard"],
+        &["TIXSEC", "Engine: RUNNING", "Protection: DEGRADED"],
+    );
+    assert_success(
+        &state,
+        &["stop"],
+        &["TIXSEC stopped safely.", "Protection state: STOPPED"],
+    );
+    assert_success(
+        &state,
+        &["start"],
+        &["TIXSEC started.", "Protection state: DEGRADED"],
+    );
+    assert_success(&state, &["stop"], &["TIXSEC stopped safely."]);
 }
 
 #[test]

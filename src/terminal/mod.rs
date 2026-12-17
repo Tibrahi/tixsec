@@ -8,22 +8,28 @@ use crate::core::profile::{AdministratorProfile, MachineProfile, PRODUCT_NAME, P
 use crate::core::sentinel::{SentinelEngine, SentinelSupervisor};
 use crate::core::service::ServiceManager;
 use crate::core::subsystem::SubsystemState;
+use std::io::Write;
 
-const USAGE: &str = "\
-TIXSEC native security foundation
+const USAGE: &str = "TIXSEC — simple commands
 
-Usage:
-  tixsec help
-  tixsec version
-  tixsec init
-  tixsec status
-  tixsec profile
-  tixsec config show
-  tixsec config validate
-  tixsec sentinel start
-  tixsec sentinel stop
-  tixsec sentinel status
-  tixsec sentinel run
+First-time local setup:
+  tixsec setup              Initialize and start TIXSEC locally
+
+Everyday use:
+  tixsec start              Start protection engine
+  tixsec stop               Stop protection engine safely
+  tixsec status             Short status
+  tixsec dashboard          Clean terminal dashboard view
+  tixsec activity           Recent security activity
+  tixsec check              Health and evidence check
+  tixsec menu               Interactive menu
+
+System startup:
+  sudo tixsec enable        Install native systemd service
+  sudo tixsec disable       Remove native systemd service
+
+Advanced commands:
+  tixsec details            Full technical status
   tixsec events status
   tixsec events verify
   tixsec events tail <count>
@@ -42,9 +48,8 @@ Usage:
   tixsec service uninstall
 
 Notes:
-  Phase 3 integrates real Linux process and network collectors with explicit
-  monitoring-gap reporting. Protection remains DEGRADED because detection,
-  evidence, enforcement, and several required collectors are not implemented.";
+  The graphical desktop is not implemented yet. `dashboard` is a clean terminal
+  view. Protection remains DEGRADED until all required security phases are done.";
 
 pub fn run(arguments: &[String]) -> Result<u8> {
     if arguments.len() > 3 {
@@ -55,6 +60,65 @@ pub fn run(arguments: &[String]) -> Result<u8> {
         "help" | "--help" | "-h" if arguments.len() == 1 => {
             println!("{USAGE}");
             0
+        }
+        "version" | "--version" if arguments.len() == 1 => {
+            println!("{PRODUCT_NAME} {PRODUCT_VERSION}");
+            0
+        }
+        "setup" if arguments.len() == 1 => {
+            setup_local_tixsec()?;
+            0
+        }
+        "start" if arguments.len() == 1 => {
+            start_sentinel()?;
+            0
+        }
+        "stop" if arguments.len() == 1 => {
+            stop_sentinel()?;
+            0
+        }
+        "restart" if arguments.len() == 1 => {
+            stop_sentinel()?;
+            start_sentinel()?;
+            0
+        }
+        "dashboard" | "view" if arguments.len() == 1 => {
+            print_dashboard()?;
+            0
+        }
+        "activity" if arguments.len() == 1 => {
+            print_activity(20)?;
+            0
+        }
+        "check" | "health" if arguments.len() == 1 => {
+            print_dashboard()?;
+            print_event_store_status()?;
+            println!("Health check completed.");
+            0
+        }
+        "menu" if arguments.len() == 1 => {
+            run_interactive_menu()?;
+            0
+        }
+        "details" if arguments.len() == 1 => {
+            print_status(&mut Application::new()?)?;
+            0
+        }
+        "enable" if arguments.len() == 1 => {
+            let report = ServiceManager::install(false)?;
+            print_service_install_report(&report);
+            0
+        }
+        "disable" if arguments.len() == 1 => {
+            ServiceManager::uninstall()?;
+            println!("TIXSEC native system service stopped and removed.");
+            println!("Local state was preserved.");
+            0
+        }
+        "update" if arguments.len() == 1 => {
+            return Err(Error::invalid_argument(
+                "update is not implemented yet; replace the binary after a validated release",
+            ));
         }
         "version" | "--version" if arguments.len() == 1 => {
             println!("{PRODUCT_NAME} {PRODUCT_VERSION}");
@@ -280,6 +344,150 @@ pub fn run(arguments: &[String]) -> Result<u8> {
 
 fn ensure_installed(application: &mut Application) -> Result<()> {
     application.status()?;
+    Ok(())
+}
+
+fn setup_local_tixsec() -> Result<()> {
+    let mut application = Application::new()?;
+    let status = application.status()?;
+    if !status.installed {
+        application.initialize()?;
+        application.controlled_shutdown()?;
+        println!("TIXSEC local state initialized.");
+    }
+    let status = application.status()?;
+    if !status.sentinel.running {
+        let identity = SentinelSupervisor::start(application.paths())?;
+        println!("SENTINEL started and verified. PID: {}", identity.pid);
+    } else {
+        println!("SENTINEL is already running.");
+    }
+    println!("Local setup complete.");
+    println!("Useful next commands: status, dashboard, activity, check, stop.");
+    print_dashboard()?;
+    Ok(())
+}
+
+fn start_sentinel() -> Result<()> {
+    let mut application = Application::new()?;
+    ensure_installed(&mut application)?;
+    let identity = SentinelSupervisor::start(application.paths())?;
+    println!("TIXSEC started.");
+    println!("Engine PID: {}", identity.pid);
+    println!("Protection state: {}", ProtectionState::Degraded.label());
+    println!("Reason: backend monitoring is active, but protection is incomplete.");
+    Ok(())
+}
+
+fn stop_sentinel() -> Result<()> {
+    let mut application = Application::new()?;
+    ensure_installed(&mut application)?;
+    SentinelSupervisor::stop(application.paths())?;
+    println!("TIXSEC stopped safely.");
+    println!("Protection state: {}", ProtectionState::Stopped.label());
+    Ok(())
+}
+
+fn print_dashboard() -> Result<()> {
+    let mut application = Application::new()?;
+    let status = application.status()?;
+    let event_count = EventStore::open(&application.paths().events)
+        .ok()
+        .and_then(|store| store.read_all().ok())
+        .map(|records| records.len())
+        .unwrap_or(0);
+    println!("==============================");
+    println!(" TIXSEC");
+    println!("==============================");
+    println!(
+        "Engine: {}",
+        if status.sentinel.running {
+            "RUNNING"
+        } else {
+            "STOPPED"
+        }
+    );
+    println!("Protection: {}", status.state.label());
+    println!("Events recorded: {event_count}");
+    if !status.installed {
+        println!("Setup required: tixsec setup");
+    } else if !status.sentinel.running {
+        println!("Start command: tixsec start");
+    } else {
+        println!("View activity: tixsec activity");
+        println!("Health check:  tixsec check");
+        println!("Stop command:  tixsec stop");
+    }
+    println!("------------------------------");
+    if !status.issues.is_empty() {
+        println!("Issues:");
+        for issue in &status.issues {
+            println!("  - {issue}");
+        }
+    }
+    if !status.sentinel.monitoring_gaps.is_empty() {
+        println!("Monitoring limits:");
+        for gap in status.sentinel.monitoring_gaps.iter().take(4) {
+            println!("  - {gap}");
+        }
+    }
+    println!("Graphical desktop: not implemented yet");
+    println!("==============================");
+    Ok(())
+}
+
+fn print_activity(count: usize) -> Result<()> {
+    let application = Application::new()?;
+    let store = EventStore::open(&application.paths().events)?;
+    let records = store.read_all()?;
+    if records.is_empty() {
+        println!("No security activity recorded yet.");
+        return Ok(());
+    }
+    println!("Recent TIXSEC activity:");
+    for record in records.iter().rev().take(count).rev() {
+        println!(
+            "  {} | {} | {} | {}",
+            record.sequence, record.category, record.operation, record.result
+        );
+    }
+    Ok(())
+}
+
+fn run_interactive_menu() -> Result<()> {
+    loop {
+        println!("\nTIXSEC menu");
+        println!("  1. Status");
+        println!("  2. Dashboard");
+        println!("  3. Recent activity");
+        println!("  4. Health and evidence check");
+        println!("  5. Start");
+        println!("  6. Stop");
+        println!("  7. Advanced help");
+        println!("  0. Exit");
+        print!("Select: ");
+        std::io::stdout()
+            .flush()
+            .map_err(|error| Error::io("failed to flush menu prompt", error))?;
+        let mut input = String::new();
+        std::io::stdin()
+            .read_line(&mut input)
+            .map_err(|error| Error::io("failed to read menu input", error))?;
+        match input.trim() {
+            "1" => print_status(&mut Application::new()?)?,
+            "2" => print_dashboard()?,
+            "3" => print_activity(20)?,
+            "4" => {
+                print_dashboard()?;
+                print_event_store_status()?;
+            }
+            "5" => start_sentinel()?,
+            "6" => stop_sentinel()?,
+            "7" => println!("{USAGE}"),
+            "0" => break,
+            other => println!("Unknown choice: {other}"),
+        }
+    }
     Ok(())
 }
 

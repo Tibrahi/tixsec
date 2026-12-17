@@ -33,7 +33,22 @@ cargo build --release
 cargo test -- --ignored   # local Unix socket / systemd-dependent tests where permitted
 ```
 
-## Terminal commands
+## Simple user commands
+
+```sh
+tixsec setup        # initialize and start locally
+tixsec dashboard    # clean terminal dashboard
+tixsec activity     # recent activity
+tixsec check        # health and evidence check
+tixsec start
+tixsec stop
+sudo tixsec enable  # install native systemd service
+sudo tixsec disable # remove native systemd service
+```
+
+The graphical desktop is not implemented yet. `dashboard` is a clean terminal view.
+
+## Advanced terminal commands
 
 ```sh
 ./target/release/tixsec help
