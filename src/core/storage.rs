@@ -1,0 +1,145 @@
+use crate::core::error::{Error, Result};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StatePaths {
+    pub root: PathBuf,
+    pub config: PathBuf,
+    pub profile: PathBuf,
+    pub health: PathBuf,
+}
+
+impl StatePaths {
+    pub fn resolve() -> Result<Self> {
+        let root = if let Some(explicit) = std::env::var_os("TIXSEC_STATE_DIR") {
+            PathBuf::from(explicit)
+        } else if effective_uid()? == Some(0) {
+            PathBuf::from("/var/lib/tixsec")
+        } else if let Some(state_home) = std::env::var_os("XDG_STATE_HOME") {
+            PathBuf::from(state_home).join("tixsec")
+        } else if let Some(home) = std::env::var_os("HOME") {
+            PathBuf::from(home).join(".local/state/tixsec")
+        } else {
+            return Err(Error::storage(
+                "unable to determine a local TIXSEC state directory",
+            ));
+        };
+        if root.as_os_str().is_empty() {
+            return Err(Error::storage("TIXSEC state directory cannot be empty"));
+        }
+        Ok(StatePaths {
+            root: root.clone(),
+            config: root.join("config/settings.conf"),
+            profile: root.join("profile/machine.profile"),
+            health: root.join("health/latest.snapshot"),
+        })
+    }
+
+    pub fn ensure_root(&self) -> Result<()> {
+        match fs::symlink_metadata(&self.root) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(Error::storage(
+                        "TIXSEC state directory must not be a symbolic link",
+                    ));
+                }
+                if !metadata.is_dir() {
+                    return Err(Error::storage("TIXSEC state path is not a directory"));
+                }
+                fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700))
+                    .map_err(|error| Error::io("failed to secure TIXSEC state directory", error))?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&self.root)
+                    .map_err(|error| Error::io("failed to create TIXSEC state directory", error))?;
+            }
+            Err(error) => {
+                return Err(Error::io("failed to inspect TIXSEC state directory", error));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn installed(&self) -> bool {
+        self.config.exists() && self.profile.exists()
+    }
+}
+
+pub fn read_optional_text(path: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Error::io("failed to read local state file", error)),
+    }
+}
+
+pub fn write_private_atomic(path: &Path, contents: &str) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::storage("local state path has no parent directory"))?;
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .map_err(|error| Error::io("failed to create local state directory", error))?;
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let temporary_name = format!(
+        ".{}.{}.{}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("state"),
+        std::process::id(),
+        unique
+    );
+    let temporary_path = parent.join(temporary_name);
+    let write_result = (|| -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temporary_path)
+            .map_err(|error| Error::io("failed to create temporary local state file", error))?;
+        file.write_all(contents.as_bytes())
+            .map_err(|error| Error::io("failed to write temporary local state file", error))?;
+        file.sync_all()
+            .map_err(|error| Error::io("failed to flush temporary local state file", error))?;
+        drop(file);
+        fs::rename(&temporary_path, path)
+            .map_err(|error| Error::io("failed to replace local state file", error))?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
+    }
+    write_result?;
+    if let Ok(parent_handle) = File::open(parent) {
+        let _ = parent_handle.sync_all();
+    }
+    Ok(())
+}
+
+fn effective_uid() -> Result<Option<u32>> {
+    let status = std::fs::read_to_string("/proc/self/status")
+        .map_err(|error| Error::io("failed to read process identity", error))?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            let mut fields = rest.split_whitespace();
+            let _real_uid = fields.next();
+            let effective = fields.next().and_then(|value| value.parse::<u32>().ok());
+            return Ok(effective);
+        }
+    }
+    Ok(None)
+}

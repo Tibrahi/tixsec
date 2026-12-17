@@ -1,0 +1,18 @@
+[package]
+name = "tixsec"
+version = "0.1.0"
+edition = "2021"
+description = "TIXSEC native endpoint security and forensic foundation"
+license = "Proprietary"
+
+[[bin]]
+name = "tixsec"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
