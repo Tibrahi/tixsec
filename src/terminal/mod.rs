@@ -7,6 +7,7 @@ use crate::core::network_policy::NetworkPolicy;
 use crate::core::profile::{AdministratorProfile, MachineProfile, PRODUCT_NAME, PRODUCT_VERSION};
 use crate::core::sentinel::{SentinelEngine, SentinelSupervisor};
 use crate::core::service::ServiceManager;
+use crate::core::storage::current_effective_uid;
 use crate::core::subsystem::SubsystemState;
 use std::io::Write;
 
@@ -18,6 +19,7 @@ First-time local setup:
 Everyday use:
   tixsec start              Start protection engine
   tixsec stop               Stop protection engine safely
+  tixsec uninstall          Stop engine and remove local TIXSEC data
   tixsec status             Short status
   tixsec dashboard          Clean terminal dashboard view
   tixsec activity           Recent security activity
@@ -80,6 +82,10 @@ pub fn run(arguments: &[String]) -> Result<u8> {
         "restart" if arguments.len() == 1 => {
             stop_sentinel()?;
             start_sentinel()?;
+            0
+        }
+        "uninstall" | "remove" if arguments.len() == 1 => {
+            uninstall_local_tixsec()?;
             0
         }
         "dashboard" | "view" if arguments.len() == 1 => {
@@ -385,6 +391,48 @@ fn stop_sentinel() -> Result<()> {
     SentinelSupervisor::stop(application.paths())?;
     println!("TIXSEC stopped safely.");
     println!("Protection state: {}", ProtectionState::Stopped.label());
+    Ok(())
+}
+
+fn uninstall_local_tixsec() -> Result<()> {
+    let mut application = Application::new()?;
+    let root = application.paths().root.clone();
+    let effective_uid = current_effective_uid()?;
+    if effective_uid == Some(0) {
+        let service = ServiceManager::inspect()?;
+        if service.unit_installed {
+            return Err(Error::permission(
+                "native system service is installed; run 'sudo tixsec disable' before local uninstall",
+            ));
+        }
+    }
+    if !root.exists() {
+        println!("TIXSEC local state is already removed.");
+        return Ok(());
+    }
+    let metadata = std::fs::symlink_metadata(&root)
+        .map_err(|error| Error::io("failed to inspect local TIXSEC state", error))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(Error::storage(
+            "refusing to remove an unsafe local TIXSEC state path",
+        ));
+    }
+    let has_marker = root.join("config/settings.conf").is_file()
+        || root.join("profile/machine.profile").is_file();
+    if !has_marker {
+        return Err(Error::storage(
+            "refusing to remove a directory that is not verified as TIXSEC local state",
+        ));
+    }
+    let status = application.status()?;
+    if status.sentinel.running {
+        SentinelSupervisor::stop(application.paths())?;
+        println!("TIXSEC engine stopped safely.");
+    }
+    std::fs::remove_dir_all(&root)
+        .map_err(|error| Error::io("failed to remove local TIXSEC state", error))?;
+    println!("TIXSEC local state removed.");
+    println!("Installed binary and system service configuration were preserved.");
     Ok(())
 }
 

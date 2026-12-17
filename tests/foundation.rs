@@ -329,6 +329,25 @@ fn short_setup_dashboard_and_start_stop_commands_work() {
 }
 
 #[test]
+fn local_uninstall_stops_engine_and_removes_verified_state() {
+    let state = TemporaryState::new("local-uninstall");
+    assert_success(
+        &state,
+        &["setup"],
+        &["Local setup complete.", "Protection: DEGRADED"],
+    );
+    assert_success(
+        &state,
+        &["uninstall"],
+        &[
+            "TIXSEC engine stopped safely.",
+            "TIXSEC local state removed.",
+        ],
+    );
+    assert!(!state.path.exists());
+}
+
+#[test]
 fn sentinel_starts_independently_reports_degraded_and_stops_cleanly() {
     let state = TemporaryState::new("sentinel-lifecycle");
     assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
