@@ -4,7 +4,21 @@ mod terminal;
 
 use std::process::ExitCode;
 
+#[cfg(target_os = "linux")]
+fn use_default_broken_pipe_behavior() {
+    extern "C" {
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+    const SIGPIPE: i32 = 13;
+    const SIG_DFL: usize = 0;
+    unsafe {
+        signal(SIGPIPE, SIG_DFL);
+    }
+}
+
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    use_default_broken_pipe_behavior();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let exit_status = terminal::run(&arguments).unwrap_or_else(|error| {
         eprintln!("TIXSEC error: {error}");
