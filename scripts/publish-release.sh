@@ -59,7 +59,7 @@ if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     fi
     printf 'Published: https://github.com/Tibrahi/tixsec/releases/tag/%s\n' "$TAG"
     printf 'Install command:\n'
-    printf '  curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/scripts/install-release.sh | sudo bash\n'
+    printf '  curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec\n'
 else
     printf '\nGitHub CLI (gh) is not authenticated on this machine.\n'
     if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null 2>&1; then

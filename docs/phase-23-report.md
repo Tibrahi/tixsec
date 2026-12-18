@@ -16,7 +16,7 @@
 
 ## Download and install command
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/scripts/install-release.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec
 ```
 The script detects the architecture, downloads the archive and checksum, verifies SHA-256,
 extracts `tixsec`, and runs `tixsec install`.

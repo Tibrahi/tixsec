@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# TIXSEC one-command installer bootstrap.
+#
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec
+#
+# Optional environment variables:
+#   TIXSEC_RAW_URL      Override the repository raw base URL
+#   TIXSEC_RELEASE_URL  Override the release asset base URL
+set -euo pipefail
+
+if [[ $# -gt 0 && "${1:-}" != "tixsec" ]]; then
+    printf 'Usage: curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec\n' >&2
+    exit 1
+fi
+
+if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    printf 'TIXSEC installation requires administrator privileges.\n' >&2
+    printf 'Run: curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec\n' >&2
+    exit 1
+fi
+
+RAW_BASE="${TIXSEC_RAW_URL:-https://raw.githubusercontent.com/Tibrahi/tixsec/main}"
+RAW_BASE="${RAW_BASE%/}"
+SCRIPT_URL="${RAW_BASE}/scripts/install-release.sh"
+
+if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$SCRIPT_URL" | bash
+elif command -v wget >/dev/null 2>&1; then
+    wget -q -O - "$SCRIPT_URL" | bash
+else
+    printf 'curl or wget is required to download TIXSEC.\n' >&2
+    exit 1
+fi

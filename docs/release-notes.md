@@ -79,8 +79,8 @@ subscription, and privileged systemd/reboot validation. Protection state is comp
 
 - Stable release assets `tixsec-linux-x86_64.tar`, `tixsec-linux-aarch64.tar` and `.sha256`
   checksums, produced by `scripts/publish-release.sh` and the GitHub Actions release workflow.
-- One-command installer `scripts/install-release.sh` for
-  `curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/scripts/install-release.sh | sudo bash`.
+- One-command installer `install` / `scripts/install-release.sh` for
+  `curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec`.
 - `tixsec update` and `tixsec update --check` download the latest published release with
   `curl`/`wget`, verify SHA-256, extract the binary with the native USTAR reader, compare
   versions, install, and restart the service. `TIXSEC_UPDATE_URL` overrides the release base

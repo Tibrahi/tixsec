@@ -152,7 +152,7 @@ workflow in `.github/workflows/release.yml` builds and publishes the same assets
 Download and install with one command (public repository, Linux):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/scripts/install-release.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec
 ```
 
 The installer downloads the latest release archive, verifies its SHA-256 checksum, extracts
