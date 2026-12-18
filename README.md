@@ -35,11 +35,20 @@ TIXSEC now persists events, evaluates deterministic detection rules, preserves h
 
 ## Build and test
 
+Rust is required only to build from source. The installed binary has no runtime dependency on Rust.
+
 ```sh
 cargo fmt --check
 cargo test
 cargo build --release
 cargo test -- --ignored   # local Unix socket / systemd-dependent tests where permitted
+```
+
+To install a prebuilt Linux archive without Rust:
+
+```sh
+./scripts/install-prebuilt.sh /path/to/tixsec-0.1.0-linux-x86_64.tar
+tixsec setup
 ```
 
 ## Simple user commands

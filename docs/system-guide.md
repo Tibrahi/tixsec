@@ -16,11 +16,42 @@ The product never claims a protection state that is not actually operating.
 
 ## Install and start
 
-### From a source checkout
+Rust is needed **only** when building from source. The installed `tixsec` binary has no Rust, crate, or external service dependency at runtime.
+
+### From a source checkout (needs Rust)
 
 ```bash
 cd /path/to/tixsec
 ./scripts/install-local.sh
+tixsec setup
+```
+
+If `cargo` is not installed, the installer stops with instructions. Install Rust with:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+```
+
+On Debian, Ubuntu, or Kali you can also use:
+
+```bash
+sudo apt update && sudo apt install -y cargo rustc
+```
+
+### From a prebuilt Linux archive (no Rust needed)
+
+If you have the prebuilt `tixsec-0.1.0-linux-x86_64.tar` archive:
+
+```bash
+./scripts/install-prebuilt.sh /path/to/tixsec-0.1.0-linux-x86_64.tar
+tixsec setup
+```
+
+Or install the binary directly:
+
+```bash
+TIXSEC_BINARY=/path/to/tixsec ./scripts/install-local.sh
 tixsec setup
 ```
 
