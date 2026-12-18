@@ -5,6 +5,76 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub const SYSTEM_STATE_ROOT: &str = "/var/lib/tixsec";
+
+fn is_system_state_path(path: &Path) -> bool {
+    path.starts_with(SYSTEM_STATE_ROOT)
+}
+
+pub fn dir_mode_for(path: &Path) -> u32 {
+    if is_system_state_path(path) {
+        0o755
+    } else {
+        0o700
+    }
+}
+
+pub fn file_mode_for(path: &Path, private_mode: u32) -> u32 {
+    if is_system_state_path(path) && private_mode == 0o600 {
+        0o644
+    } else {
+        private_mode
+    }
+}
+
+pub fn relax_system_state_permissions(root: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if root != Path::new(SYSTEM_STATE_ROOT) || !root.exists() {
+            return Ok(());
+        }
+        fn walk(dir: &Path) -> Result<()> {
+            let metadata = fs::symlink_metadata(dir)
+                .map_err(|error| Error::io("failed to inspect system state directory", error))?;
+            if metadata.file_type().is_symlink() {
+                return Ok(());
+            }
+            if !metadata.is_dir() {
+                return Ok(());
+            }
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
+                .map_err(|error| Error::io("failed to set system state directory mode", error))?;
+            let entries = fs::read_dir(dir)
+                .map_err(|error| Error::io("failed to read system state directory", error))?;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let meta = match fs::symlink_metadata(&path) {
+                    Ok(meta) => meta,
+                    Err(_) => continue,
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.is_dir() {
+                    walk(&path)?;
+                } else if meta.is_file() {
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).map_err(
+                        |error| Error::io("failed to set system state file mode", error),
+                    )?;
+                }
+            }
+            Ok(())
+        }
+        walk(root)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StatePaths {
     pub root: PathBuf,
@@ -24,7 +94,12 @@ impl StatePaths {
         let root = if let Some(explicit) = std::env::var_os("TIXSEC_STATE_DIR") {
             PathBuf::from(explicit)
         } else if effective_uid()? == Some(0) {
-            PathBuf::from("/var/lib/tixsec")
+            PathBuf::from(SYSTEM_STATE_ROOT)
+        } else if Path::new(SYSTEM_STATE_ROOT)
+            .join("config/settings.conf")
+            .is_file()
+        {
+            PathBuf::from(SYSTEM_STATE_ROOT)
         } else if let Some(state_home) = std::env::var_os("XDG_STATE_HOME") {
             PathBuf::from(state_home).join("tixsec")
         } else if let Some(home) = std::env::var_os("HOME") {
@@ -64,11 +139,11 @@ impl StatePaths {
                 if !metadata.is_dir() {
                     return Err(Error::storage("TIXSEC state path is not a directory"));
                 }
-                platform::set_private_dir(&self.root)
+                platform::set_dir_mode(&self.root, dir_mode_for(&self.root))
                     .map_err(|error| Error::io("failed to secure TIXSEC state directory", error))?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let mut builder = platform::dir_builder_private();
+                let mut builder = platform::dir_builder_with_mode(dir_mode_for(&self.root));
                 builder
                     .recursive(true)
                     .create(&self.root)
@@ -95,10 +170,11 @@ pub fn read_optional_text(path: &Path) -> Result<Option<String>> {
 }
 
 pub fn write_atomic_with_mode(path: &Path, contents: &str, mode: u32) -> Result<()> {
+    let mode = file_mode_for(path, mode);
     let parent = path
         .parent()
         .ok_or_else(|| Error::storage("local state path has no parent directory"))?;
-    let mut builder = platform::dir_builder_private();
+    let mut builder = platform::dir_builder_with_mode(dir_mode_for(parent));
     builder
         .recursive(true)
         .create(parent)
@@ -245,4 +321,29 @@ fn effective_uid() -> Result<Option<u32>> {
 #[cfg(not(target_os = "linux"))]
 fn effective_uid() -> Result<Option<u32>> {
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_state_paths_use_readable_modes() {
+        assert_eq!(dir_mode_for(Path::new("/var/lib/tixsec/config")), 0o755);
+        assert_eq!(
+            file_mode_for(Path::new("/var/lib/tixsec/events/events.log"), 0o600),
+            0o644
+        );
+        assert_eq!(
+            dir_mode_for(Path::new("/home/user/.local/state/tixsec")),
+            0o700
+        );
+        assert_eq!(
+            file_mode_for(
+                Path::new("/home/user/.local/state/tixsec/events/events.log"),
+                0o600
+            ),
+            0o600
+        );
+    }
 }

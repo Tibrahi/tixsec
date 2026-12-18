@@ -241,7 +241,7 @@ impl Layout {
         let width = width.max(MIN_WIDTH);
         let height = height.max(MIN_HEIGHT);
         let compact = width < 760;
-        let medium = !compact && width < 1100;
+        let medium = !compact && width < 980;
         let pad = if compact {
             14
         } else if medium {
@@ -257,7 +257,7 @@ impl Layout {
             84
         };
         let nav_h = if compact { 40 } else { 46 };
-        let footer_h = if compact { 28 } else { 34 };
+        let footer_h = if compact { 26 } else { 30 };
         let logo_size = if compact {
             42
         } else if medium {
@@ -293,11 +293,12 @@ impl Layout {
 
     pub fn content_rect(&self) -> Rect {
         let top = self.header_h + self.nav_h + 10;
+        let bottom = self.height - self.footer_h - 8;
         Rect {
             x: self.pad,
             y: top,
             width: self.width - 2 * self.pad,
-            height: (self.height - self.footer_h - 8 - top).max(120),
+            height: (bottom - top).max(120),
         }
     }
 
@@ -367,9 +368,11 @@ impl Layout {
     pub fn stat_cards(&self) -> [Rect; 4] {
         let content = self.content_rect();
         let gap = if self.compact { 8 } else { 12 };
+        let value_h = self.font(26) as i32;
+        let sub_h = self.font(12) as i32;
+        let card_h = (38 + value_h + 4 + sub_h + 8).max(if self.compact { 76 } else { 88 });
         if self.wide() {
             let card_w = (content.width - gap * 3) / 4;
-            let card_h = if self.height >= 760 { 96 } else { 86 };
             [
                 Rect {
                     x: content.x,
@@ -398,7 +401,6 @@ impl Layout {
             ]
         } else {
             let card_w = (content.width - gap) / 2;
-            let card_h = if self.compact { 74 } else { 82 };
             [
                 Rect {
                     x: content.x,
@@ -428,15 +430,28 @@ impl Layout {
         }
     }
 
+    fn overview_heights(&self) -> (i32, i32, i32, i32) {
+        let collector_row = if self.compact { 32 } else { 34 };
+        let alert_row = if self.compact { 46 } else { 48 };
+        let monitoring_h = 46 + 4 * collector_row + 6;
+        let alerts_h = 44 + 3 * alert_row + 4;
+        let activity_h = if self.compact { 206 } else { 216 };
+        let limits_h = if self.compact { 198 } else { 216 };
+        (monitoring_h, alerts_h, activity_h, limits_h)
+    }
+
     pub fn overview_layout(&self, scroll: i32) -> OverviewLayout {
         let viewport = self.content_rect();
-        let gap = if self.compact { 8 } else { 12 };
+        let gap = if self.compact { 8 } else { 10 };
         let cards = self.stat_cards();
         let cards_bottom = cards
             .iter()
             .map(|rect| rect.bottom())
             .max()
             .unwrap_or(viewport.y);
+        let (monitoring_h, alerts_h, activity_h, limits_h) = self.overview_heights();
+        let row_one_h = monitoring_h.max(alerts_h);
+        let row_two_h = activity_h.max(limits_h);
         let mut panels = [
             (
                 OverviewPanel::Monitoring,
@@ -480,9 +495,7 @@ impl Layout {
             let left_w = (viewport.width * 56) / 100;
             let right_w = viewport.width - left_w - gap;
             let row_one = cards_bottom + gap;
-            let row_one_h = 206;
             let row_two = row_one + row_one_h + gap;
-            let row_two_h = 186;
             panels[0].1 = Rect {
                 x: viewport.x,
                 y: row_one,
@@ -507,10 +520,9 @@ impl Layout {
                 width: right_w,
                 height: row_two_h,
             };
-            total_height = row_two + row_two_h - viewport.y + 4;
+            total_height = row_two + row_two_h - viewport.y + 8;
         } else {
             let mut y = cards_bottom + gap;
-            let monitoring_h = if self.compact { 198 } else { 206 };
             panels[0].1 = Rect {
                 x: viewport.x,
                 y,
@@ -518,7 +530,6 @@ impl Layout {
                 height: monitoring_h,
             };
             y += monitoring_h + gap;
-            let alerts_h = if self.compact { 178 } else { 190 };
             panels[1].1 = Rect {
                 x: viewport.x,
                 y,
@@ -526,7 +537,6 @@ impl Layout {
                 height: alerts_h,
             };
             y += alerts_h + gap;
-            let activity_h = if self.compact { 216 } else { 228 };
             panels[2].1 = Rect {
                 x: viewport.x,
                 y,
@@ -534,7 +544,6 @@ impl Layout {
                 height: activity_h,
             };
             y += activity_h + gap;
-            let limits_h = if self.compact { 132 } else { 140 };
             panels[3].1 = Rect {
                 x: viewport.x,
                 y,
@@ -542,7 +551,7 @@ impl Layout {
                 height: limits_h,
             };
             y += limits_h;
-            total_height = y - viewport.y + 4;
+            total_height = y - viewport.y + 8;
         }
         let mut shifted_cards = cards;
         for rect in shifted_cards.iter_mut() {
@@ -562,7 +571,7 @@ impl Layout {
     pub fn history_layout(&self, scroll: i32, count: usize) -> ListLayout {
         let content = self.content_rect();
         let gap = if self.compact { 10 } else { 14 };
-        let (list, detail) = if self.width >= 1000 {
+        let (list, detail) = if self.width >= 820 {
             let list_w = (content.width * 58) / 100;
             let detail_w = content.width - list_w - gap;
             (
@@ -617,7 +626,7 @@ impl Layout {
     pub fn incident_layout(&self, scroll: i32, count: usize) -> ListLayout {
         let content = self.content_rect();
         let gap = if self.compact { 10 } else { 14 };
-        let (list, detail) = if self.width >= 1000 {
+        let (list, detail) = if self.width >= 820 {
             let list_w = (content.width * 52) / 100;
             let detail_w = content.width - list_w - gap;
             (
@@ -652,7 +661,7 @@ impl Layout {
                 },
             )
         };
-        let row_h = if self.compact { 60 } else { 68 };
+        let row_h = 72;
         let header_h = 40;
         let visible_rows = (((list.height - header_h).max(0)) / row_h).max(1) as usize;
         let total_height = header_h + count as i32 * row_h + 8;
@@ -673,34 +682,38 @@ impl Layout {
         let content = self.content_rect();
         let gap = if self.compact { 10 } else { 14 };
         let device_row_h = if self.compact { 32 } else { 36 };
+        let admin_row_h = if self.compact { 30 } else { 34 };
+        let device_needed = 56 + 8 * device_row_h + 28;
+        let admin_needed = 48 + 6 * admin_row_h + 12;
+        let status_needed = 176;
         let (mut device, mut admin, mut status) = if self.wide() {
             let left_w = (content.width * 48) / 100;
             let right_w = content.width - left_w - gap;
-            let admin_h = ((content.height - gap) * 46) / 100;
+            let left_h = content.height.max(device_needed);
             (
                 Rect {
                     x: content.x,
                     y: content.y,
                     width: left_w,
-                    height: content.height,
+                    height: left_h,
                 },
                 Rect {
                     x: content.x + left_w + gap,
                     y: content.y,
                     width: right_w,
-                    height: admin_h,
+                    height: admin_needed,
                 },
                 Rect {
                     x: content.x + left_w + gap,
-                    y: content.y + admin_h + gap,
+                    y: content.y + admin_needed + gap,
                     width: right_w,
-                    height: content.height - admin_h - gap,
+                    height: status_needed,
                 },
             )
         } else {
-            let device_h = 8 * device_row_h + 84;
-            let admin_h = 6 * device_row_h + 78;
-            let status_h = 210;
+            let device_h = device_needed;
+            let admin_h = admin_needed;
+            let status_h = status_needed;
             (
                 Rect {
                     x: content.x,
@@ -723,9 +736,9 @@ impl Layout {
             )
         };
         let total_height = if self.wide() {
-            content.height
+            device.height.max(admin.height + gap + status.height)
         } else {
-            status.bottom() - content.y + 4
+            status.bottom() - content.y + 8
         };
         device.y -= scroll;
         admin.y -= scroll;
@@ -751,9 +764,13 @@ impl Layout {
     pub fn settings_layout(&self, scroll: i32) -> SettingsLayout {
         let content = self.content_rect();
         let gap = if self.compact { 10 } else { 14 };
+        let appearance_h = 212;
+        let system_h = 242;
+        let privacy_min = 200;
+        let top_h = appearance_h.max(system_h);
         let (mut appearance, mut system, mut privacy) = if self.wide() {
             let half = (content.width - gap) / 2;
-            let top_h = 226;
+            let privacy_h = (content.height - top_h - gap).max(privacy_min);
             (
                 Rect {
                     x: content.x,
@@ -771,13 +788,10 @@ impl Layout {
                     x: content.x,
                     y: content.y + top_h + gap,
                     width: content.width,
-                    height: content.height - top_h - gap,
+                    height: privacy_h,
                 },
             )
         } else {
-            let appearance_h = 212;
-            let system_h = 238;
-            let privacy_h = 212;
             (
                 Rect {
                     x: content.x,
@@ -795,27 +809,27 @@ impl Layout {
                     x: content.x,
                     y: content.y + appearance_h + system_h + gap * 2,
                     width: content.width,
-                    height: privacy_h,
+                    height: privacy_min,
                 },
             )
         };
         let total_height = if self.wide() {
-            content.height
+            (top_h + gap + privacy.height).max(content.height)
         } else {
-            privacy.bottom() - content.y + 4
+            privacy.bottom() - content.y + 8
         };
         appearance.y -= scroll;
         system.y -= scroll;
         privacy.y -= scroll;
         let theme_button = Rect {
             x: appearance.x + 20,
-            y: appearance.y + 146,
+            y: appearance.y + 46 + 4 * 26 + 12,
             width: 168,
             height: 34,
         };
         let privacy_toggle = Rect {
             x: privacy.right() - 20 - 108,
-            y: privacy.y + 54,
+            y: privacy.y + 50,
             width: 108,
             height: 32,
         };
@@ -1248,12 +1262,9 @@ impl DashboardSnapshot {
 fn test_session_active(root: &Path) -> bool {
     let path = root.join("runtime/test-session/session.meta");
     match std::fs::read_to_string(path) {
-        Ok(text) => text.lines().any(|line| {
-            matches!(
-                line.trim(),
-                "state = active" | "state = logged_in" | "state = logged_out"
-            )
-        }),
+        Ok(text) => text
+            .lines()
+            .any(|line| matches!(line.trim(), "state = active" | "state = logged_in")),
         Err(_) => false,
     }
 }
@@ -1498,17 +1509,6 @@ fn render_header(
         "{}  |  {}  |  {}",
         snapshot.hostname, snapshot.account_name, role
     );
-    let subtitle_y = logo_rect.y + 4 + title_size as i32 + 4;
-    let max_subtitle_width = (layout.theme_button_rect().x - title_x - 180).max(80);
-    canvas.draw_text(
-        atlas,
-        title_x,
-        subtitle_y,
-        &truncate_to_width(atlas, &subtitle, subtitle_size, false, max_subtitle_width),
-        subtitle_size,
-        false,
-        palette.muted,
-    );
 
     let theme_rect = layout.theme_button_rect();
     canvas.stroke_rounded_rect(
@@ -1606,7 +1606,20 @@ fn render_header(
             palette.surface_alt,
             Some(protection_icon),
         );
+        right -= protection_w + 8;
     }
+
+    let subtitle_y = logo_rect.y + 4 + title_size as i32 + 4;
+    let max_subtitle_width = (right - 8 - title_x).max(80);
+    canvas.draw_text(
+        atlas,
+        title_x,
+        subtitle_y,
+        &truncate_to_width(atlas, &subtitle, subtitle_size, false, max_subtitle_width),
+        subtitle_size,
+        false,
+        palette.muted,
+    );
 }
 
 fn render_navigation(
@@ -1866,9 +1879,9 @@ fn draw_protection_card(
         layout,
     );
     let (color, text, icon) = protection_badge(&snapshot.protection, palette);
-    let ring_radius = (rect.height / 4).clamp(16, 26);
-    let ring_center_x = rect.right() - ring_radius - 14;
-    let ring_center_y = rect.y + rect.height / 2 + 4;
+    let ring_radius = ((rect.height - 28) / 2).clamp(14, 26);
+    let ring_center_x = rect.right() - 18 - ring_radius;
+    let ring_center_y = rect.y + rect.height / 2 + 2;
     canvas.draw_ring(
         ring_center_x,
         ring_center_y,
@@ -1892,7 +1905,7 @@ fn draw_protection_card(
         -90.0 + 360.0 * fraction,
         color,
     );
-    let icon_size = layout.icon(20);
+    let icon_size = layout.icon(18);
     icons.draw(
         canvas,
         ring_center_x - icon_size as i32 / 2,
@@ -1902,11 +1915,13 @@ fn draw_protection_card(
         color,
     );
     let value_size = layout.font(26);
+    let value_y = rect.y + 34;
+    let max_w = (rect.width - 40 - ring_radius * 2 - 12).max(60);
     canvas.draw_text(
         atlas,
         rect.x + 20,
-        rect.y + 40,
-        text,
+        value_y,
+        &truncate_to_width(atlas, text, value_size, true, max_w),
         value_size,
         true,
         color,
@@ -1921,12 +1936,11 @@ fn draw_protection_card(
         "FAILED" => "Protection failed to start",
         _ => "Protection state is unknown",
     };
-    let max_w = rect.width - 40 - ring_radius * 2 - 16;
     canvas.draw_text(
         atlas,
         rect.x + 20,
-        rect.y + 40 + value_size as i32 + 8,
-        &truncate_to_width(atlas, description, layout.font(12), false, max_w.max(60)),
+        value_y + value_size as i32 + 6,
+        &truncate_to_width(atlas, description, layout.font(12), false, max_w),
         layout.font(12),
         false,
         palette.muted,
@@ -1948,11 +1962,12 @@ fn draw_stat_card(
 ) {
     draw_card(canvas, atlas, icons, rect, title, icon, palette, layout);
     let value_size = layout.font(26);
+    let value_y = rect.y + 34;
     canvas.draw_text(
         atlas,
         rect.x + 20,
-        rect.y + 38,
-        value,
+        value_y,
+        &truncate_to_width(atlas, value, value_size, true, rect.width - 40),
         value_size,
         true,
         value_color,
@@ -1960,7 +1975,7 @@ fn draw_stat_card(
     canvas.draw_text(
         atlas,
         rect.x + 20,
-        rect.y + 38 + value_size as i32 + 6,
+        value_y + value_size as i32 + 4,
         &truncate_to_width(atlas, subtitle, layout.font(12), false, rect.width - 40),
         layout.font(12),
         false,
@@ -1988,41 +2003,48 @@ fn draw_activity_card(
         layout,
     );
     let value_size = layout.font(26);
+    let value_y = rect.y + 34;
+    let spark_w = if rect.width >= 250 { 84 } else { 0 };
+    let value_max = (rect.width - 40 - if spark_w > 0 { spark_w + 12 } else { 0 }).max(60);
     canvas.draw_text(
         atlas,
         rect.x + 20,
-        rect.y + 38,
-        &format_count(snapshot.event_count),
+        value_y,
+        &truncate_to_width(
+            atlas,
+            &format_count(snapshot.event_count),
+            value_size,
+            true,
+            value_max,
+        ),
         value_size,
         true,
         palette.text,
     );
-    let subtitle = "Recorded security events";
-    canvas.draw_text(
-        atlas,
-        rect.x + 20,
-        rect.y + 38 + value_size as i32 + 4,
-        &truncate_to_width(atlas, subtitle, layout.font(12), false, rect.width - 40),
-        layout.font(12),
-        false,
-        palette.muted,
-    );
-    let chart_w = rect.width - 40;
-    let chart_h = (rect.height - 38 - value_size as i32 - 34).max(8);
-    if chart_h >= 10 && chart_w > 20 {
+    if spark_w > 0 {
         draw_spark_bars(
             canvas,
             Rect {
-                x: rect.x + 20,
-                y: rect.bottom() - chart_h - 10,
-                width: chart_w,
-                height: chart_h,
+                x: rect.right() - 20 - spark_w,
+                y: value_y + 4,
+                width: spark_w,
+                height: (value_size as i32 - 8).max(12),
             },
             &snapshot.activity_timeline,
             palette.accent,
             palette.surface_alt,
         );
     }
+    let subtitle = "Recorded security events";
+    canvas.draw_text(
+        atlas,
+        rect.x + 20,
+        value_y + value_size as i32 + 4,
+        &truncate_to_width(atlas, subtitle, layout.font(12), false, rect.width - 40),
+        layout.font(12),
+        false,
+        palette.muted,
+    );
 }
 
 fn render_monitoring_panel(
@@ -2072,47 +2094,68 @@ fn render_monitoring_panel(
         .max()
         .unwrap_or(1)
         .max(1);
-    let row_h = if layout.compact { 38 } else { 42 };
-    let mut row_y = rect.y + 44;
-    let visible_rows = ((rect.bottom() - row_y - 6) / row_h).max(1) as usize;
-    for collector in snapshot.collectors.iter().take(visible_rows) {
+    let row_h = if layout.compact { 32 } else { 34 };
+    let tile_h = row_h - 2;
+    let mut row_y = rect.y + 46;
+    let label_size = layout.font(14);
+    let count_size = layout.font(12);
+    for collector in snapshot.collectors.iter() {
+        if row_y + tile_h > rect.bottom() - 8 {
+            break;
+        }
         let color = state_color(&collector.state_label, palette);
-        let icon_size = layout.icon(20);
+        canvas.fill_rounded_rect(
+            rect.x + 16,
+            row_y,
+            rect.width - 32,
+            tile_h,
+            8,
+            palette.surface_alt,
+        );
+        let icon_size = layout.icon(18);
         icons.draw(
             canvas,
-            rect.x + 18,
-            row_y + 1,
+            rect.x + 26,
+            row_y + (tile_h - icon_size as i32) / 2,
             icon_size,
             collector_icon(&collector.id),
             color,
         );
-        let label_x = rect.x + 18 + icon_size as i32 + 8;
-        let label_size = layout.font(14);
+        let label_x = rect.x + 26 + icon_size as i32 + 8;
+        let text_y = row_y + (tile_h - label_size as i32 - 6) / 2;
+        let count_text = format!("{} records", format_count(collector.observations as usize));
+        let count_w = atlas.text_width(&count_text, count_size, false) as i32;
         canvas.draw_text(
             atlas,
             label_x,
-            row_y,
-            &truncate_to_width(atlas, &collector.label, label_size, true, rect.width / 2),
+            text_y,
+            &truncate_to_width(
+                atlas,
+                &collector.label,
+                label_size,
+                true,
+                (rect.right() - 26 - count_w - 10 - label_x).max(60),
+            ),
             label_size,
             true,
             palette.text,
         );
-        let count_text = format!("{} records", format_count(collector.observations as usize));
         canvas.draw_text_right(
             atlas,
-            rect.right() - 18,
-            row_y + 2,
+            rect.right() - 26,
+            text_y + 1,
             &count_text,
-            layout.font(12),
+            count_size,
             false,
             palette.muted,
         );
-        let bar_y = row_y + label_size as i32 + 8;
-        let bar_w = rect.width - 36;
-        canvas.fill_rounded_rect(rect.x + 18, bar_y, bar_w, 4, 2, palette.surface_alt);
+        let bar_x = label_x;
+        let bar_w = (rect.right() - 26 - bar_x).max(20);
+        let bar_y = row_y + tile_h - 6;
+        canvas.fill_rounded_rect(bar_x, bar_y, bar_w, 3, 2, palette.border);
         let fraction = collector.observations as f32 / max_observations as f32;
-        let fill_w = ((fraction * bar_w as f32).round() as i32).clamp(4, bar_w);
-        canvas.fill_rounded_rect(rect.x + 18, bar_y, fill_w, 4, 2, color);
+        let fill_w = ((fraction * bar_w as f32).round() as i32).clamp(3, bar_w);
+        canvas.fill_rounded_rect(bar_x, bar_y, fill_w, 3, 2, color);
         row_y += row_h;
     }
 }
@@ -2150,18 +2193,22 @@ fn render_alerts_panel(
         );
         return;
     }
-    let row_h = if layout.compact { 52 } else { 56 };
-    let mut row_y = rect.y + 42;
-    let visible = ((rect.bottom() - row_y - 4) / row_h).max(1) as usize;
-    for alert in snapshot.recent_alerts.iter().take(visible) {
+    let row_h = if layout.compact { 46 } else { 48 };
+    let mut row_y = rect.y + 44;
+    let pill_size = layout.font(12);
+    let title_size = layout.font(14);
+    let body_size = layout.font(12);
+    for alert in snapshot.recent_alerts.iter().take(3) {
+        if row_y + row_h > rect.bottom() - 4 {
+            break;
+        }
         let severity_color = severity_color(&alert.severity_label, palette);
-        let pill_size = layout.font(12);
         let pill_w = atlas.text_width(&alert.severity_label, pill_size, true) as i32 + 20;
         draw_pill(
             canvas,
             atlas,
             icons,
-            rect.x + 18,
+            rect.x + 20,
             row_y - 2,
             &alert.severity_label,
             pill_size,
@@ -2172,36 +2219,30 @@ fn render_alerts_panel(
         );
         canvas.draw_text_right(
             atlas,
-            rect.right() - 18,
+            rect.right() - 20,
             row_y,
             &alert.time_label,
-            layout.font(12),
+            body_size,
             false,
             palette.muted,
         );
-        let title_x = rect.x + 18 + pill_w + 8;
-        let title_w = (rect.right() - 18 - title_x).max(60);
+        let title_x = rect.x + 20 + pill_w + 8;
+        let title_w = (rect.right() - 20 - title_x).max(60);
         canvas.draw_text(
             atlas,
             title_x,
             row_y,
-            &truncate_to_width(atlas, &alert.title, layout.font(14), true, title_w),
-            layout.font(14),
+            &truncate_to_width(atlas, &alert.title, title_size, true, title_w),
+            title_size,
             true,
             palette.text,
         );
         canvas.draw_text(
             atlas,
-            rect.x + 18,
+            rect.x + 20,
             row_y + 22,
-            &truncate_to_width(
-                atlas,
-                &alert.reason,
-                layout.font(12),
-                false,
-                rect.width - 36,
-            ),
-            layout.font(12),
+            &truncate_to_width(atlas, &alert.reason, body_size, false, rect.width - 40),
+            body_size,
             false,
             palette.muted,
         );
@@ -2243,10 +2284,10 @@ fn render_activity_panel(
         return;
     }
     let total: usize = snapshot.activity_mix.iter().map(|(_, count)| *count).sum();
-    let radius = if rect.height >= 210 { 46 } else { 38 };
-    let donut_x = rect.x + 26 + radius;
-    let donut_y = rect.y + 54 + radius;
-    canvas.draw_ring(donut_x, donut_y, radius, 12, palette.surface_alt);
+    let radius = if rect.height >= 212 { 30 } else { 28 };
+    let donut_x = rect.x + 20 + radius + 4;
+    let donut_y = rect.y + 46 + radius;
+    canvas.draw_ring(donut_x, donut_y, radius, 11, palette.surface_alt);
     let mut angle = -90.0f32;
     let gap = if snapshot.activity_mix.len() > 1 {
         3.0
@@ -2261,7 +2302,7 @@ fn render_activity_panel(
                 donut_x,
                 donut_y,
                 radius,
-                12,
+                11,
                 angle + gap / 2.0,
                 angle + sweep - gap / 2.0,
                 color,
@@ -2282,67 +2323,61 @@ fn render_activity_panel(
         palette.text,
     );
     let caption = "events";
-    let cap_w = atlas.text_width(caption, layout.font(12), false) as i32;
+    let cap_size = layout.font(12);
+    let cap_w = atlas.text_width(caption, cap_size, false) as i32;
     canvas.draw_text(
         atlas,
         donut_x - cap_w / 2,
         donut_y + center_size as i32 / 2,
         caption,
-        layout.font(12),
+        cap_size,
         false,
         palette.muted,
     );
 
-    let legend_x = donut_x + radius + 24;
-    let legend_w = (rect.right() - 18 - legend_x).max(80);
-    let legend_row_h = if rect.height >= 210 { 24 } else { 22 };
-    let mut legend_y = rect.y + 46;
+    let legend_x = donut_x + radius + 22;
+    let legend_w = (rect.right() - 20 - legend_x).max(80);
+    let legend_row_h = 22;
+    let legend_rows = snapshot.activity_mix.len().min(5);
+    let mut legend_y = rect.y + 48;
+    let label_size = layout.font(12);
     for (label, count) in snapshot.activity_mix.iter().take(5) {
         let color = activity_color(label, palette);
         canvas.fill_rounded_rect(legend_x, legend_y + 5, 8, 8, 3, color);
         let percent = (*count as f32 / total.max(1) as f32 * 100.0).round() as i32;
         let count_text = format!("{}  ({}%)", format_count(*count), percent);
-        let count_w = atlas.text_width(&count_text, layout.font(12), false) as i32;
+        let count_w = atlas.text_width(&count_text, label_size, false) as i32;
         canvas.draw_text(
             atlas,
             legend_x + 14,
             legend_y,
-            &truncate_to_width(
-                atlas,
-                label,
-                layout.font(12),
-                true,
-                legend_w - 14 - count_w - 6,
-            ),
-            layout.font(12),
+            &truncate_to_width(atlas, label, label_size, true, legend_w - 14 - count_w - 6),
+            label_size,
             true,
             palette.text,
         );
         canvas.draw_text_right(
             atlas,
-            rect.right() - 18,
+            rect.right() - 20,
             legend_y,
             &count_text,
-            layout.font(12),
+            label_size,
             false,
             palette.muted,
         );
         legend_y += legend_row_h;
     }
 
-    let chart_top = (donut_y + radius + 18).max(legend_y + 6);
-    let chart_rect = Rect {
-        x: rect.x + 18,
-        y: chart_top,
-        width: rect.width - 36,
-        height: (rect.bottom() - chart_top - 14).max(0),
-    };
-    if chart_rect.height >= 18 {
-        let label_size = layout.font(12);
+    let top_bottom = (donut_y + radius + 8).max(rect.y + 48 + legend_rows as i32 * legend_row_h);
+    let chart_top = top_bottom + 8;
+    let chart_label_y = chart_top;
+    let bars_top = chart_label_y + label_size as i32 + 6;
+    let bars_h = (rect.bottom() - bars_top - 10).max(0);
+    if bars_h >= 14 {
         canvas.draw_text(
             atlas,
-            chart_rect.x,
-            chart_rect.y - 2,
+            rect.x + 20,
+            chart_label_y,
             "Last 24 hours",
             label_size,
             true,
@@ -2351,10 +2386,10 @@ fn render_activity_panel(
         draw_spark_bars(
             canvas,
             Rect {
-                x: chart_rect.x,
-                y: chart_rect.y + label_size as i32 + 4,
-                width: chart_rect.width,
-                height: (chart_rect.height - label_size as i32 - 4).max(8),
+                x: rect.x + 20,
+                y: bars_top,
+                width: rect.width - 40,
+                height: bars_h,
             },
             &snapshot.activity_timeline,
             palette.accent,
@@ -2397,30 +2432,32 @@ fn render_limits_panel(
         return;
     }
     let size = layout.font(12);
-    let line_step = size as i32 + 8;
-    let mut row_y = rect.y + 42;
+    let line_step = size as i32 + 7;
+    let mut row_y = rect.y + 46;
     let max_lines = ((rect.bottom() - row_y - 10) / line_step).max(1) as usize;
     let mut drawn = 0usize;
     let mut hidden = 0usize;
     for (index, gap) in snapshot.gaps.iter().enumerate() {
         let lines = wrap_text(atlas, gap, size, false, rect.width - 48);
-        let remaining_gaps = snapshot.gaps.len() - index - 1;
-        let reserve = if remaining_gaps > 0 { 1 } else { 0 };
+        let remaining = snapshot.gaps.len() - index - 1;
+        let reserve = if remaining > 0 { 1 } else { 0 };
         if drawn + lines.len() + reserve > max_lines {
             hidden = snapshot.gaps.len() - index;
             break;
         }
-        for line in lines {
-            canvas.fill_rounded_rect(rect.x + 18, row_y + 5, 4, 4, 2, palette.warning);
-            canvas.draw_text(atlas, rect.x + 30, row_y, &line, size, false, palette.muted);
+        for (line_index, line) in lines.iter().enumerate() {
+            if line_index == 0 {
+                canvas.fill_rounded_rect(rect.x + 20, row_y + 5, 4, 4, 2, palette.warning);
+            }
+            canvas.draw_text(atlas, rect.x + 32, row_y, line, size, false, palette.muted);
             row_y += line_step;
             drawn += 1;
         }
     }
-    if hidden > 0 && drawn < max_lines {
+    if hidden > 0 && drawn < max_lines && row_y + line_step <= rect.bottom() - 4 {
         canvas.draw_text(
             atlas,
-            rect.x + 30,
+            rect.x + 32,
             row_y,
             &format!("+{hidden} more monitoring limit(s) in the terminal view"),
             size,
@@ -2570,11 +2607,12 @@ fn render_history(
         let label_size = layout.font(12);
         let inner_x = list.detail.x + 20;
         let inner_w = list.detail.width - 40;
-        let mut y = list.detail.y + 48;
+        let mut y = list.detail.y + 46;
         for line in wrap_text(atlas, &event.title, title_size, true, inner_w) {
             canvas.draw_text(atlas, inner_x, y, &line, title_size, true, palette.text);
-            y += title_size as i32 + 6;
+            y += title_size as i32 + 4;
         }
+        y += 2;
         canvas.draw_text(
             atlas,
             inner_x,
@@ -2584,7 +2622,7 @@ fn render_history(
             false,
             palette.muted,
         );
-        y += label_size as i32 + 12;
+        y += label_size as i32 + 10;
         let color = result_color(&event.result_label, palette);
         draw_pill(
             canvas,
@@ -2599,12 +2637,14 @@ fn render_history(
             palette.surface_alt,
             None,
         );
-        y += label_size as i32 + 22;
+        y += label_size as i32 + 14;
         for line in wrap_text(atlas, &event.description, body_size, false, inner_w) {
             canvas.draw_text(atlas, inner_x, y, &line, body_size, false, palette.text);
-            y += body_size as i32 + 6;
+            y += body_size as i32 + 5;
         }
-        y += 10;
+        y += 8;
+        canvas.fill_rect(inner_x, y, inner_w, 1, palette.border);
+        y += 12;
         let details = [
             ("Who or what", event.actor_label.clone()),
             ("Where", event.resource_label.clone()),
@@ -2614,22 +2654,33 @@ fn render_history(
             ("Action", event.operation_label.clone()),
             ("Reference", format!("Record #{}", event.sequence)),
         ];
-        let row_h = label_size as i32 + body_size as i32 + 12;
+        let label_w = if layout.compact { 96 } else { 120 };
+        let value_x = inner_x + label_w;
+        let value_w = (inner_w - label_w).max(60);
+        let row_h = body_size.max(label_size) as i32 + 10;
         for (label, value) in details {
             if y + row_h > list.detail.bottom() - 6 {
                 break;
             }
-            canvas.draw_text(atlas, inner_x, y, label, label_size, true, palette.muted);
             canvas.draw_text(
                 atlas,
                 inner_x,
-                y + label_size as i32 + 3,
-                &truncate_to_width(atlas, &value, body_size, false, inner_w),
+                y + 1,
+                label,
+                label_size,
+                true,
+                palette.muted,
+            );
+            canvas.draw_text(
+                atlas,
+                value_x,
+                y,
+                &truncate_to_width(atlas, &value, body_size, false, value_w),
                 body_size,
                 false,
                 palette.text,
             );
-            canvas.fill_rect(inner_x, y + row_h - 6, inner_w, 1, palette.border);
+            canvas.fill_rect(inner_x, y + row_h - 4, inner_w, 1, palette.border);
             y += row_h;
         }
     } else {
@@ -2759,11 +2810,11 @@ fn render_incidents(
                 palette.surface_alt,
                 None,
             );
-            if rect.height >= 58 {
+            if rect.height >= 62 {
                 canvas.draw_text(
                     atlas,
                     rect.x + 38,
-                    rect.y + 48,
+                    rect.y + 54,
                     &truncate_to_width(
                         atlas,
                         &incident.summary,
@@ -2846,23 +2897,33 @@ fn render_incidents(
             palette.surface_alt,
             None,
         );
-        y += small_size as i32 + 22;
+        y += small_size as i32 + 18;
+        let meta_label_w = 76;
         for (label, value) in [
             ("Incident", incident.id.clone()),
             ("Opened", incident.created_label.clone()),
             ("Updated", incident.updated_label.clone()),
         ] {
+            canvas.draw_text(atlas, inner_x, y, label, small_size, true, palette.muted);
             canvas.draw_text(
                 atlas,
-                inner_x,
+                inner_x + meta_label_w,
                 y,
-                &format!("{label}: {value}"),
+                &truncate_to_width(
+                    atlas,
+                    &value,
+                    small_size,
+                    false,
+                    (inner_w - meta_label_w).max(60),
+                ),
                 small_size,
                 false,
-                palette.muted,
+                palette.text,
             );
             y += small_size as i32 + 8;
         }
+        y += 8;
+        canvas.fill_rect(inner_x, y, inner_w, 1, palette.border);
         y += 12;
         canvas.draw_text(
             atlas,

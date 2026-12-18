@@ -132,7 +132,10 @@ pub fn load(paths: &StatePaths) -> Result<Option<TestSession>> {
 
 #[allow(dead_code)]
 pub fn is_active(paths: &StatePaths) -> bool {
-    matches!(load(paths), Ok(Some(_)))
+    matches!(
+        load(paths),
+        Ok(Some(session)) if matches!(session.state.as_str(), "active" | "logged_in")
+    )
 }
 
 pub fn save(paths: &StatePaths, session: &TestSession) -> Result<()> {
@@ -161,10 +164,18 @@ pub fn start(paths: &StatePaths, mode: &str) -> Result<TestSession> {
 pub fn logout(paths: &StatePaths) -> Result<TestSession> {
     let mut session =
         load(paths)?.ok_or_else(|| Error::invalid_argument("no test session is active"))?;
-    if session.state == "logged_out" {
-        return Ok(session);
-    }
     session.state = "logged_out".to_owned();
+    session.account = String::new();
+    let dir = session_dir(paths);
+    for path in [events_path(paths), dir.join("incidents")] {
+        if path.is_dir() {
+            let _ = clear_directory(&path);
+            let _ = fs::remove_dir(&path);
+        } else if path.exists() {
+            let _ = secure_clear_file(&path);
+            let _ = fs::remove_file(&path);
+        }
+    }
     save(paths, &session)?;
     Ok(session)
 }
@@ -321,7 +332,7 @@ mod tests {
         );
         let logged_out = logout(&paths).unwrap();
         assert_eq!(logged_out.state, "logged_out");
-        assert!(is_active(&paths));
+        assert!(!is_active(&paths));
         assert!(stop(&paths).unwrap());
         assert!(!is_active(&paths));
         assert!(!stop(&paths).unwrap());

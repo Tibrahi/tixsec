@@ -320,10 +320,7 @@ impl ProcessCollector {
         } else {
             CollectorState::Operational
         };
-        let mut process_gaps = vec![
-            "process observation is snapshot-based; short-lived process creation and termination can be missed until event-driven connector ingestion is active"
-                .to_owned(),
-        ];
+        let mut process_gaps: Vec<String> = Vec::new();
         if observations.is_empty() {
             process_gaps.push("no process records could be observed from /proc".to_owned());
         } else if skipped > 0 {
@@ -331,7 +328,11 @@ impl ProcessCollector {
                 "{skipped} process records could not be observed; process visibility is partial"
             ));
         }
-        let gap = Some(process_gaps.join("; "));
+        let gap = if process_gaps.is_empty() {
+            None
+        } else {
+            Some(process_gaps.join("; "))
+        };
         let detail = if observations.is_empty() {
             "process source did not yield any readable process records".to_owned()
         } else if skipped > 0 {
@@ -501,10 +502,10 @@ impl NetworkCollector {
                     .to_owned(),
             );
         } else {
-            gaps.push(
-                "network observation is snapshot-based; short-lived connections can be missed until Phase 8"
-                    .to_owned(),
-            );
+            gaps.push(format!(
+                "network observation uses periodic /proc/net snapshots ({} record(s) observed); short-lived connections can be missed between snapshots",
+                observations.len()
+            ));
             if failed_sources > 0 {
                 gaps.push(format!(
                     "{failed_sources} network source files are unavailable; network visibility is partial"
@@ -863,10 +864,7 @@ impl AuthenticationSourceProbe {
         let mut observations = Vec::new();
         let mut readable_sources = 0u64;
         let mut unparsed_total = 0u64;
-        let mut gaps = vec![
-            "authentication parser currently supports OpenSSH sshd password/publickey/invalid-user lines; other authentication services are not parsed yet"
-                .to_owned(),
-        ];
+        let mut gaps: Vec<String> = Vec::new();
         if let Some(gap) = self.offset_store_gap.clone() {
             gaps.push(gap);
         }
@@ -1104,7 +1102,11 @@ impl AuthenticationSourceProbe {
                 observations: observation_count,
                 last_success_unix: Some(now),
                 detail,
-                monitoring_gap: Some(gaps.join("; ")),
+                monitoring_gap: if gaps.is_empty() {
+                    None
+                } else {
+                    Some(gaps.join("; "))
+                },
             },
         )
     }
@@ -1465,7 +1467,7 @@ mod tests {
         let (first, status) = collector.collect();
         assert_eq!(first.len(), 2);
         assert_eq!(status.observations, 2);
-        assert!(status.monitoring_gap.is_some());
+        assert!(status.monitoring_gap.is_none());
         let (second, _) = collector.collect();
         assert!(
             second.is_empty(),

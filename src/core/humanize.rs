@@ -89,6 +89,8 @@ pub fn operation_label(operation: &str) -> String {
         "network_configuration_changed" => "Network configuration changed".to_owned(),
         "network_block_applied" => "Network block applied".to_owned(),
         "network_block_removed" => "Network block removed".to_owned(),
+        "protected_folder_created" => "Protected folder created".to_owned(),
+        "protected_file_created" => "Protected file created".to_owned(),
         other => humanize_identifier(other),
     }
 }
@@ -200,6 +202,7 @@ pub fn rule_label(rule_id: &str) -> String {
         "TIXSEC-FILE-004" => "Protected file deleted".to_owned(),
         "TIXSEC-FILE-005" => "Malicious file indicator".to_owned(),
         "TIXSEC-FILE-006" => "Backup integrity check failed".to_owned(),
+        "TIXSEC-FILE-007" => "New file in protected folder".to_owned(),
         "TIXSEC-PRIV-001" => "Privilege configuration changed".to_owned(),
         "TIXSEC-PRIV-002" => "Privilege transition observed".to_owned(),
         "TIXSEC-SYS-001" => "Memory pressure threshold".to_owned(),
@@ -243,6 +246,7 @@ pub fn rule_reason(rule_id: &str) -> Option<&'static str> {
         "TIXSEC-FILE-006" => {
             Some("A backup manifest verification found missing or modified files.")
         }
+        "TIXSEC-FILE-007" => Some("A new file or folder was created inside a protected location."),
         "TIXSEC-PRIV-001" => Some("An account or privilege configuration file changed."),
         "TIXSEC-PRIV-002" => Some("A running process changed privilege identity."),
         "TIXSEC-SYS-001" => Some("System memory use crossed the warning threshold."),
@@ -285,62 +289,12 @@ pub fn collector_label(id: &str) -> String {
 }
 
 pub fn gap_label(gap: &str) -> String {
-    let lower = gap.to_ascii_lowercase();
-    if lower.contains("process observation is snapshot-based") {
-        return "Very short-lived processes may be missed between system checks.".to_owned();
+    let trimmed = gap.trim();
+    if trimmed.is_empty() {
+        "No monitoring limit reported.".to_owned()
+    } else {
+        trimmed.to_owned()
     }
-    if lower.contains("network observation is snapshot-based") {
-        let mut label =
-            "Very short-lived network connections may be missed between checks.".to_owned();
-        if lower.contains("could not be associated") {
-            label.push_str(" Some connections could not be linked to a running program.");
-        }
-        return label;
-    }
-    if lower.contains("authentication parser currently supports") {
-        let mut label = "Only OpenSSH sign-in records are understood. Other sign-in services are not covered yet."
-            .to_owned();
-        if lower.contains("binary authentication source") && lower.contains("unavailable") {
-            label.push_str(" The failed sign-in record file is not readable.");
-        }
-        return label;
-    }
-    if lower.contains("binary authentication source") && lower.contains("unavailable") {
-        return "The failed sign-in record file is not readable.".to_owned();
-    }
-    if lower.contains("exceeds the initial 16-record window") {
-        return "Older login records were not read; only the latest records are included."
-            .to_owned();
-    }
-    if lower.contains("file history is scoped") {
-        let mut label = "Only the files and folders you protect are monitored.".to_owned();
-        if lower.contains("could not be read for sha-256") {
-            label.push_str(" Some protected files could not be read for fingerprinting.");
-        }
-        return label;
-    }
-    if lower.contains("could not be read for sha-256") {
-        return "Some protected files could not be read for fingerprinting.".to_owned();
-    }
-    if lower.contains("process event-source probe") {
-        if lower.contains("socket_available=false") {
-            return "Live process notifications are unavailable; process checks run periodically."
-                .to_owned();
-        }
-        return "Live process notifications are available but not active; process checks run periodically."
-            .to_owned();
-    }
-    if lower.contains("authentication source") && lower.contains("unavailable") {
-        return "Sign-in records are not readable; sign-in activity is not visible.".to_owned();
-    }
-    if lower.contains("network source") && lower.contains("unavailable") {
-        return "Network connection records are not readable; network activity is not visible."
-            .to_owned();
-    }
-    if lower.contains("monitoring-gaps") {
-        return "Some monitoring sources are limited.".to_owned();
-    }
-    humanize_identifier(gap)
 }
 
 /// Routine monitoring churn stays in the raw event store and dedicated
@@ -656,17 +610,10 @@ mod tests {
     }
 
     #[test]
-    fn gap_labels_avoid_developer_wording() {
-        let label = gap_label(
-            "process observation is snapshot-based; short-lived process creation can be missed",
-        );
-        assert!(label.contains("short-lived processes"));
-        assert!(!label.contains("snapshot"));
-        let file_gap = gap_label(
-            "file history is scoped to configured protected paths; unrelated files are not monitored; 2 protected files could not be read for SHA-256 integrity",
-        );
-        assert!(file_gap.contains("Only the files and folders you protect are monitored."));
-        assert!(file_gap.contains("could not be read"));
+    fn gap_labels_return_the_actual_observed_gap() {
+        let raw = "2 protected files could not be read for SHA-256 integrity";
+        assert_eq!(gap_label(raw), raw);
+        assert_eq!(gap_label("   "), "No monitoring limit reported.");
     }
 
     #[test]

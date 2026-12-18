@@ -265,11 +265,6 @@ impl Application {
             incident_subsystem_status(installed, sentinel),
             evidence_subsystem_status(installed, sentinel),
             SubsystemStatus {
-                name: "forensic-evidence",
-                state: SubsystemState::NotImplemented,
-                detail: "Hash-linked evidence storage is scheduled for Phase 12",
-            },
-            SubsystemStatus {
                 name: "response-enforcement",
                 state: if installed {
                     SubsystemState::Operational
@@ -277,7 +272,7 @@ impl Application {
                     SubsystemState::Unavailable
                 },
                 detail: if installed {
-                    "Authorized reversible process containment is available with verified rollback"
+                    "Authorized reversible process containment and network block are available with verified rollback"
                 } else {
                     "Local foundation has not been initialized"
                 },
@@ -310,26 +305,42 @@ fn observation_subsystem_status(installed: bool, sentinel: &SentinelStatus) -> S
         return SubsystemStatus {
             name: "system-observation",
             state: SubsystemState::Unavailable,
-            detail: "Initial Linux collectors run only while SENTINEL is active",
+            detail: "Collectors run only while SENTINEL is active",
         };
     }
-    let readable_sources = sentinel
-        .collectors
+    let mandatory = ["process", "network", "authentication", "file"];
+    let failing = mandatory
         .iter()
-        .filter(|collector| collector.state != CollectorState::Unavailable)
-        .count();
-    if readable_sources > 0 {
+        .filter_map(|id| {
+            match sentinel
+                .collectors
+                .iter()
+                .find(|collector| collector.id == *id)
+            {
+                None => Some(format!("{id}=missing")),
+                Some(collector) if collector.state != CollectorState::Operational => {
+                    Some(format!("{}={}", collector.id, collector.state.label()))
+                }
+                Some(_) => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    if failing.is_empty() {
         SubsystemStatus {
             name: "system-observation",
-            state: SubsystemState::Degraded,
+            state: SubsystemState::Operational,
             detail:
-                "Initial Linux process/network collectors are active; monitoring gaps are explicit",
+                "All mandatory collectors (process, network, authentication, file) are operational",
         }
     } else {
         SubsystemStatus {
             name: "system-observation",
-            state: SubsystemState::Unavailable,
-            detail: "No initial Linux collector source is available",
+            state: SubsystemState::Degraded,
+            detail: if failing.iter().any(|item| item.ends_with("=missing")) {
+                "One or more mandatory collectors are not reporting yet"
+            } else {
+                "Some collectors are limited; run 'tixsec gaps' for the exact observed reasons"
+            },
         }
     }
 }
@@ -371,7 +382,7 @@ fn authentication_subsystem_status(installed: bool, sentinel: &SentinelStatus) -
         return SubsystemStatus {
             name: "authentication-monitoring",
             state: SubsystemState::Unavailable,
-            detail: "OpenSSH authentication monitoring runs only while SENTINEL is active",
+            detail: "Authentication monitoring runs only while SENTINEL is active",
         };
     }
     match sentinel
@@ -381,8 +392,16 @@ fn authentication_subsystem_status(installed: bool, sentinel: &SentinelStatus) -
     {
         Some(collector) if collector.state != CollectorState::Unavailable => SubsystemStatus {
             name: "authentication-monitoring",
-            state: SubsystemState::Degraded,
-            detail: "Real sshd authentication events are parsed; other authentication services remain unsupported",
+            state: if collector.state == CollectorState::Operational {
+                SubsystemState::Operational
+            } else {
+                SubsystemState::Degraded
+            },
+            detail: if collector.state == CollectorState::Operational {
+                "Configured authentication sources are readable and parsed"
+            } else {
+                "Authentication monitoring is limited; run 'tixsec gaps' for the exact observed reason"
+            },
         },
         _ => SubsystemStatus {
             name: "authentication-monitoring",
@@ -400,7 +419,11 @@ fn file_integrity_subsystem_status(installed: bool, sentinel: &SentinelStatus) -
             detail: "Protected-file monitoring runs only while SENTINEL is active",
         };
     }
-    match sentinel.collectors.iter().find(|collector| collector.id == "file") {
+    match sentinel
+        .collectors
+        .iter()
+        .find(|collector| collector.id == "file")
+    {
         Some(collector) if collector.state != CollectorState::Unavailable => SubsystemStatus {
             name: "file-integrity",
             state: if collector.state == CollectorState::Operational {
@@ -408,7 +431,8 @@ fn file_integrity_subsystem_status(installed: bool, sentinel: &SentinelStatus) -
             } else {
                 SubsystemState::Degraded
             },
-            detail: "Configured protected paths are observed with metadata, SHA-256, and native inotify where available",
+            detail:
+                "Configured protected paths are observed with metadata, SHA-256, and native inotify",
         },
         _ => SubsystemStatus {
             name: "file-integrity",

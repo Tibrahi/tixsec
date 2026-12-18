@@ -31,6 +31,7 @@ pub mod observation;
 pub mod operator_auth;
 pub mod process_monitor;
 pub mod profile;
+pub mod protected_workspace;
 pub mod recovery;
 pub mod release;
 pub mod selftest;

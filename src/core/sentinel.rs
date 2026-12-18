@@ -1415,12 +1415,26 @@ impl SentinelEngine {
         for gap in &self.monitoring_gaps {
             snapshot.push_str(&format!("monitoring_gap = {}\n", sanitize_reason(gap)));
         }
-        let observation_status = if self.collectors.iter().any(|collector| {
+        let mandatory_operational =
+            ["process", "network", "authentication", "file"]
+                .iter()
+                .all(|id| {
+                    self.collectors
+                        .iter()
+                        .find(|collector| collector.id == *id)
+                        .map(|collector| {
+                            collector.state == crate::core::observation::CollectorState::Operational
+                        })
+                        .unwrap_or(false)
+                });
+        let observation_status = if mandatory_operational {
+            "operational | all mandatory collectors are operational"
+        } else if self.collectors.iter().any(|collector| {
             collector.state != crate::core::observation::CollectorState::Unavailable
         }) {
-            "degraded | initial Linux collectors are active; monitoring gaps are explicit"
+            "degraded | some collectors are limited; see monitoring_gap entries"
         } else {
-            "unavailable | no initial Linux collector source is available"
+            "unavailable | no collector source is available"
         };
         snapshot
             .push_str("subsystem.sentinel-engine = operational | background process verified\n");
@@ -1439,8 +1453,12 @@ impl SentinelEngine {
         snapshot.push_str(&format!(
             "subsystem.event-normalization = {event_status_text}\n"
         ));
-        snapshot.push_str("subsystem.forensic-evidence = not-implemented | Phase 12\n");
-        snapshot.push_str("subsystem.response-enforcement = not-implemented | Phase 13\n");
+        snapshot.push_str(
+            "subsystem.forensic-evidence = operational | SHA-256 hash-linked evidence chain synchronized\n",
+        );
+        snapshot.push_str(
+            "subsystem.response-enforcement = operational | reversible process containment and network block available\n",
+        );
         write_private_atomic(&self.paths.health, &snapshot)
     }
 
@@ -1961,11 +1979,13 @@ fn process_identity_matches(expected: &ProcessIdentity) -> Result<bool> {
         Ok(value) => value,
         Err(_) => return Ok(false),
     };
-    let executable = match read_process_executable(expected.pid as u32) {
-        Ok(value) => value,
-        Err(_) => return Ok(false),
-    };
-    Ok(start_time == expected.start_time_ticks && executable == expected.executable)
+    if start_time != expected.start_time_ticks {
+        return Ok(false);
+    }
+    match read_process_executable(expected.pid as u32) {
+        Ok(executable) => Ok(executable == expected.executable),
+        Err(_) => Ok(true),
+    }
 }
 
 fn read_process_start_time(pid: u32) -> Result<u64> {

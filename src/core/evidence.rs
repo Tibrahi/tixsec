@@ -120,7 +120,10 @@ impl EvidenceChain {
         if !self.path.exists() {
             let mut options = OpenOptions::new();
             options.create(true).append(true);
-            crate::platform::apply_file_mode(&mut options, 0o600);
+            crate::platform::apply_file_mode(
+                &mut options,
+                crate::core::storage::file_mode_for(&self.path, 0o600),
+            );
             options
                 .open(&self.path)
                 .map_err(|error| Error::io("failed to create evidence chain", error))?;
@@ -151,7 +154,10 @@ impl EvidenceChain {
         let mut appended = 0u64;
         let mut options = OpenOptions::new();
         options.create(true).append(true);
-        crate::platform::apply_file_mode(&mut options, 0o600);
+        crate::platform::apply_file_mode(
+            &mut options,
+            crate::core::storage::file_mode_for(&self.path, 0o600),
+        );
         let mut file = options
             .open(&self.path)
             .map_err(|error| Error::io("failed to open evidence chain for append", error))?;
@@ -261,7 +267,10 @@ impl EvidenceChain {
         }
         let mut options = OpenOptions::new();
         options.create(true).append(true);
-        crate::platform::apply_file_mode(&mut options, 0o600);
+        crate::platform::apply_file_mode(
+            &mut options,
+            crate::core::storage::file_mode_for(&self.path, 0o600),
+        );
         let mut file = options
             .open(&self.path)
             .map_err(|error| Error::io("failed to open evidence chain for append", error))?;

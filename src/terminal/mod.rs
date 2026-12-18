@@ -28,6 +28,7 @@ use crate::core::network_block;
 use crate::core::network_policy::NetworkPolicy;
 use crate::core::operator_auth;
 use crate::core::profile::{AdministratorProfile, MachineProfile, PRODUCT_NAME, PRODUCT_VERSION};
+use crate::core::protected_workspace;
 use crate::core::recovery;
 use crate::core::release::{create_package, default_package_path};
 use crate::core::sentinel::{SentinelEngine, SentinelSupervisor};
@@ -42,13 +43,16 @@ mod local_tests;
 
 const USAGE: &str = "TIXSEC — simple commands
 
-First-time local setup:
+System installation (recommended):
+  sudo tixsec install       Install or update TIXSEC system-wide
+  sudo tixsec update        Download and install the latest release
+  tixsec update --check     Check for a newer published release
+  sudo tixsec uninstall     Remove TIXSEC system-wide
+
+Local development:
   tixsec setup              Initialize and start TIXSEC locally
 
 Everyday use:
-  tixsec start              Start protection engine
-  tixsec stop               Stop protection engine safely
-  tixsec uninstall          Stop engine and remove local TIXSEC data
   tixsec status             Short status
   tixsec collectors         Collector health
   tixsec gaps               Monitoring gaps
@@ -67,6 +71,9 @@ Everyday use:
   tixsec protect backup verify [name]
   tixsec protect scan <path>
   tixsec protect gates      Detailed ACTIVE/DEGRADED gate report
+  tixsec mkdir <name>       Create a protected folder under TixSec control
+  tixsec mkfile <name>      Create a protected file under TixSec control
+  sudo tixsec reset --yes   Clear events, evidence, incidents, and attempts
   tixsec platform           Platform and native capability status
   tixsec monitor            Monitoring status and gaps
   tixsec attempts [count]   Sign-in attempt history and patterns
@@ -74,7 +81,7 @@ Everyday use:
   tixsec block <ip> --yes   Apply a verified reversible network block
   tixsec unblock <ip> --yes Remove a network block
   tixsec network blocks     List active network blocks
-  tixsec install            Install TIXSEC as a native system service
+  tixsec network devices    Show passive network device discovery
   tixsec gui                Open native graphical dashboard
   tixsec dashboard          Clean terminal dashboard view
   tixsec activity           Recent security activity
@@ -96,10 +103,7 @@ Everyday use:
   tixsec check              Health and evidence check
   tixsec menu               Interactive menu
 
-System startup:
-  sudo tixsec enable        Install native systemd service
-  sudo tixsec upgrade       Safely upgrade the native service binary
-  sudo tixsec disable       Remove native systemd service
+System packaging:
   tixsec package [file.tar] Create a native release archive
 
 Local tests (simulation uses temporary storage only):
@@ -171,7 +175,25 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             0
         }
         "uninstall" | "remove" if arguments.len() == 1 => {
-            uninstall_local_tixsec()?;
+            #[cfg(target_os = "linux")]
+            {
+                let uid = current_effective_uid()?;
+                if uid == Some(0) {
+                    uninstall_system_tixsec()?;
+                } else if std::env::var_os("TIXSEC_STATE_DIR").is_none()
+                    && Path::new("/etc/systemd/system/tixsec-sentinel.service").exists()
+                {
+                    return Err(Error::permission(
+                        "TIXSEC is installed system-wide; run 'sudo tixsec uninstall' to remove it",
+                    ));
+                } else {
+                    uninstall_local_tixsec()?;
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                uninstall_local_tixsec()?;
+            }
             0
         }
         "dashboard" | "view" if arguments.len() == 1 => {
@@ -301,6 +323,33 @@ pub fn run(arguments: &[String]) -> Result<u8> {
         }
         "platform" if arguments.len() == 1 => {
             print_platform();
+            0
+        }
+        "network" if arguments.len() == 2 && arguments[1] == "devices" => {
+            let application = Application::new()?;
+            let paths = application.paths();
+            let neighbors = crate::core::network_monitor::capture_neighbors();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
+            let _ = crate::core::network_monitor::update_devices(paths, &neighbors, now);
+            let devices = crate::core::network_monitor::load_devices(paths)?;
+            if devices.is_empty() {
+                println!("No network devices are recorded in the local neighbor table.");
+            } else {
+                println!("Known network devices ({}):", devices.len());
+                for device in devices {
+                    println!(
+                        "  {}  {}  interface={}  first_seen={}  last_seen={}",
+                        device.mac,
+                        device.ip,
+                        device.interface,
+                        device.first_seen,
+                        device.last_seen
+                    );
+                }
+            }
             0
         }
         #[cfg(target_os = "linux")]
@@ -435,10 +484,13 @@ pub fn run(arguments: &[String]) -> Result<u8> {
         "install"
             if arguments.len() == 1 || (arguments.len() == 2 && arguments[1] == "--replace") =>
         {
-            let replace = arguments.len() == 2;
-            let report = ServiceManager::install(replace)?;
+            let report = ServiceManager::install(true)?;
             print_service_install_report(&report);
-            println!("TIXSEC installed as a native system service.");
+            if stop_user_local_engine_on_install() {
+                println!("Previous user-local TIXSEC engine was stopped and its launcher removed.");
+            }
+            println!("TIXSEC installed system-wide.");
+            println!("Run 'tixsec gui' or 'tixsec status' to use it.");
             0
         }
         #[cfg(not(target_os = "linux"))]
@@ -451,6 +503,48 @@ pub fn run(arguments: &[String]) -> Result<u8> {
         }
         "protect" => {
             run_protect(arguments)?;
+            0
+        }
+        "mkdir" if arguments.len() == 2 => {
+            let mut application = Application::new()?;
+            application.ensure_required_files()?;
+            let path =
+                protected_workspace::create_protected_folder(application.paths(), &arguments[1])?;
+            println!(
+                "Protected folder created, baselined, and monitored: {}",
+                path.display()
+            );
+            println!("Any file or folder created inside it is flagged by TIXSEC.");
+            0
+        }
+        "mkfile" if arguments.len() == 2 => {
+            let mut application = Application::new()?;
+            application.ensure_required_files()?;
+            let path =
+                protected_workspace::create_protected_file(application.paths(), &arguments[1])?;
+            println!(
+                "Protected file created, baselined, and monitored: {}",
+                path.display()
+            );
+            0
+        }
+        "reset" if arguments.len() == 2 && arguments[1] == "--yes" => {
+            let application = Application::new()?;
+            let report = crate::core::maintenance::reset_records(application.paths())?;
+            println!("TIXSEC records reset.");
+            let cleared = |flag: bool| if flag { "cleared" } else { "already empty" };
+            println!("Events: {}", cleared(report.cleared_events));
+            println!("Evidence: {}", cleared(report.cleared_evidence));
+            println!("Incidents: {} removed", report.cleared_incidents);
+            println!("Attempts: {}", cleared(report.cleared_attempts));
+            println!("Recovery checkpoints: {}", cleared(report.cleared_recovery));
+            println!("Test session: {}", cleared(report.cleared_test_session));
+            if report.stopped_engine {
+                println!(
+                    "Engine restarted after reset: {}",
+                    if report.restarted_engine { "yes" } else { "no" }
+                );
+            }
             0
         }
         "operator" if arguments.len() == 2 && arguments[1] == "verify" => {
@@ -618,10 +712,21 @@ pub fn run(arguments: &[String]) -> Result<u8> {
                 "native service removal is not implemented on this platform yet",
             ));
         }
-        "update" if arguments.len() == 1 => {
-            return Err(Error::invalid_argument(
-                "update is not implemented yet; replace the binary after a validated release",
-            ));
+        "update"
+            if arguments.len() == 1
+                || (arguments.len() == 2
+                    && matches!(arguments[1].as_str(), "--check" | "--force")) =>
+        {
+            let check_only = arguments
+                .get(1)
+                .map(|value| value == "--check")
+                .unwrap_or(false);
+            let force = arguments
+                .get(1)
+                .map(|value| value == "--force")
+                .unwrap_or(false);
+            run_update(check_only, force)?;
+            0
         }
         "version" | "--version" if arguments.len() == 1 => {
             println!("{PRODUCT_NAME} {PRODUCT_VERSION}");
@@ -905,6 +1010,112 @@ fn stop_sentinel() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn uninstall_system_tixsec() -> Result<()> {
+    ServiceManager::uninstall()?;
+    let cleaned_user = cleanup_invoking_user_install();
+    println!("TIXSEC system installation removed.");
+    println!("Service, installed binaries, and system state were removed.");
+    if cleaned_user {
+        println!("User-local TIXSEC state and launcher were also removed.");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn cleanup_invoking_user_install() -> bool {
+    let Some(user) = std::env::var("SUDO_USER")
+        .ok()
+        .filter(|name| !name.is_empty() && name != "root")
+    else {
+        return false;
+    };
+    let Some(home) = passwd_home(&user) else {
+        return false;
+    };
+    let mut cleaned = false;
+    let local_state = home.join(".local/state/tixsec");
+    if local_state.is_dir() {
+        let metadata = match std::fs::symlink_metadata(&local_state) {
+            Ok(metadata) => metadata,
+            Err(_) => return cleaned,
+        };
+        if !metadata.file_type().is_symlink() {
+            let has_marker = local_state.join("config/settings.conf").is_file()
+                || local_state.join("profile/machine.profile").is_file();
+            if has_marker {
+                let paths = crate::core::storage::from_explicit_root(local_state.clone());
+                if crate::core::sentinel::SentinelSupervisor::observe(&paths)
+                    .map(|status| status.running)
+                    .unwrap_or(false)
+                {
+                    let _ = crate::core::sentinel::SentinelSupervisor::stop(&paths);
+                }
+                if std::fs::remove_dir_all(&local_state).is_ok() {
+                    cleaned = true;
+                }
+            }
+        }
+    }
+    let local_bin = home.join(".local/bin/tixsec");
+    if let Ok(metadata) = std::fs::symlink_metadata(&local_bin) {
+        if metadata.is_file() || metadata.file_type().is_symlink() {
+            if std::fs::remove_file(&local_bin).is_ok() {
+                cleaned = true;
+            }
+        }
+    }
+    let prefs = home.join(".config/tixsec");
+    if prefs.is_dir() && std::fs::remove_dir_all(&prefs).is_ok() {
+        cleaned = true;
+    }
+    cleaned
+}
+
+#[cfg(target_os = "linux")]
+fn passwd_home(user: &str) -> Option<std::path::PathBuf> {
+    let text = std::fs::read_to_string("/etc/passwd").ok()?;
+    for line in text.lines() {
+        let fields = line.split(':').collect::<Vec<_>>();
+        if fields.len() >= 6 && fields[0] == user {
+            return Some(std::path::PathBuf::from(fields[5]));
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn stop_user_local_engine_on_install() -> bool {
+    let Some(user) = std::env::var("SUDO_USER")
+        .ok()
+        .filter(|name| !name.is_empty() && name != "root")
+    else {
+        return false;
+    };
+    let Some(home) = passwd_home(&user) else {
+        return false;
+    };
+    let mut cleaned = false;
+    let local_state = home.join(".local/state/tixsec");
+    if local_state.join("config/settings.conf").is_file() {
+        let paths = crate::core::storage::from_explicit_root(local_state);
+        if crate::core::sentinel::SentinelSupervisor::observe(&paths)
+            .map(|status| status.running)
+            .unwrap_or(false)
+        {
+            let _ = crate::core::sentinel::SentinelSupervisor::stop(&paths);
+            cleaned = true;
+        }
+    }
+    let local_bin = home.join(".local/bin/tixsec");
+    if let Ok(metadata) = std::fs::symlink_metadata(&local_bin) {
+        if metadata.is_file() && std::fs::remove_file(&local_bin).is_ok() {
+            cleaned = true;
+        }
+    }
+    cleaned
+}
+
 fn uninstall_local_tixsec() -> Result<()> {
     let mut application = Application::new()?;
     let root = application.paths().root.clone();
@@ -1132,13 +1343,12 @@ fn print_dashboard() -> Result<()> {
     } else if !status.sentinel.running {
         println!("Next: tixsec start");
     } else {
-        println!(
-            "{}",
-            fit_line(
-                "Next: tixsec gui  |  tixsec activity  |  tixsec alerts  |  tixsec check",
-                width
-            )
-        );
+        let next = if status.state == ProtectionState::Active {
+            "Next: tixsec gui  |  tixsec protect gates  |  tixsec alerts  |  tixsec check"
+        } else {
+            "Next: tixsec protect gates  |  tixsec gui  |  tixsec alerts  |  tixsec check"
+        };
+        println!("{}", fit_line(next, width));
     }
     Ok(())
 }
@@ -1293,7 +1503,9 @@ fn print_incidents() -> Result<()> {
 fn print_incident(incident_id: &str) -> Result<()> {
     let application = Application::new()?;
     let incident_store = IncidentStore::new(&application.paths().root);
-    let incident = incident_store.load(incident_id)?;
+    let incident = incident_store
+        .load(incident_id)
+        .map_err(|_| Error::invalid_argument(format!("incident {incident_id} was not found")))?;
     let event_store = EventStore::open(&application.paths().events)?;
     let records = event_store.read_all()?;
     let reconstruction = reconstruct_incident(&incident, &records);
@@ -1651,8 +1863,7 @@ fn run_protect(arguments: &[String]) -> Result<()> {
             match baselines::verify_network_config_baseline(&paths)? {
                 None => println!("No network configuration baseline is recorded."),
                 Some((changed, detail)) => {
-                    println!("{}", if changed { "CHANGED: " } else { "OK: " });
-                    println!("{detail}");
+                    println!("{} {detail}", if changed { "CHANGED:" } else { "OK:" });
                     if changed {
                         let _ = record_baseline_event(
                             &paths,
@@ -2565,11 +2776,55 @@ fn print_service_status() -> Result<()> {
     if status.unit_installed && !status.unit_matches_expected {
         println!("Warning: installed service unit differs from this build.");
     }
-    if status.binary_installed && !status.binary_matches_source {
+    if status.binary_installed
+        && !status.binary_matches_source
+        && current_effective_uid()?.unwrap_or(1) == 0
+    {
         println!("Warning: installed service binary differs from this build.");
     }
     if status.unit_enabled && !status.engine_running {
         println!("Service is enabled but SENTINEL is not currently running.");
+    }
+    Ok(())
+}
+
+fn run_update(check_only: bool, force: bool) -> Result<()> {
+    println!("Checking for TIXSEC updates...");
+    let report = crate::core::release::update_tixsec(check_only, force)?;
+    if report.already_current && !report.installed {
+        println!(
+            "TIXSEC is already up to date (version {}).",
+            report.current_version
+        );
+        if check_only {
+            println!("Latest published version: {}", report.latest_version);
+        }
+        return Ok(());
+    }
+    if check_only {
+        println!(
+            "Update available: {} -> {}",
+            report.current_version, report.latest_version
+        );
+        println!("Asset: {} (SHA-256 verified)", report.asset);
+        println!("SHA-256: {}", report.sha256);
+        println!("Run 'sudo tixsec update' to install it.");
+        return Ok(());
+    }
+    println!("Downloaded {} (SHA-256 verified).", report.asset);
+    println!("SHA-256: {}", report.sha256);
+    println!(
+        "Updated TIXSEC: {} -> {}",
+        report.current_version, report.latest_version
+    );
+    if report.installed {
+        if report.restarted {
+            println!("SENTINEL restarted and verified.");
+        }
+        if let Some(pid) = report.pid {
+            println!("SENTINEL PID: {pid}");
+        }
+        println!("Configuration and local state were preserved.");
     }
     Ok(())
 }
@@ -2579,6 +2834,22 @@ fn print_service_install_report(report: &crate::core::service::ServiceInstallRep
     println!(
         "Native systemd manager reload verified: {}",
         yes_no(report.manager_reload_verified)
+    );
+    println!(
+        "Installed binary: {}",
+        if report.binary_installed {
+            "/usr/local/sbin/tixsec"
+        } else {
+            "not installed"
+        }
+    );
+    println!(
+        "Installed command: {}",
+        if report.cli_installed {
+            "/usr/local/bin/tixsec"
+        } else {
+            "not installed"
+        }
     );
     println!("Service unit installed: {}", yes_no(report.unit_installed));
     println!("Service enabled for boot: {}", yes_no(report.unit_enabled));
@@ -2781,13 +3052,15 @@ fn print_config(config: &Config) {
         "  Evidence retention (days): {}",
         config.evidence_retention_days
     );
-    println!("Note: protection_enabled does not make protection operational.");
+    println!(
+        "Note: protection state is computed from mandatory gates (run 'tixsec protect gates')."
+    );
 }
 
-fn print_capability(name: &str, implemented: bool, phase: u8) {
+fn print_capability(name: &str, implemented: bool, _phase: u8) {
     if implemented {
         println!("  {name}: implemented");
     } else {
-        println!("  {name}: not implemented (Phase {phase})");
+        println!("  {name}: not implemented");
     }
 }

@@ -57,3 +57,28 @@ monitoring health, real alerts and incidents.
 
 **Phase 21 accepted: protection reports `ACTIVE` when all mandatory gates pass and
 `DEGRADED` with explicit reasons otherwise.**
+
+## Hardcoded-output cleanup
+
+- `gap_label` no longer rewrites gaps into canned sentences; `tixsec gaps`, the terminal
+  dashboard, and the GUI now show the exact observed gap details (counts, paths, probe
+  results).
+- Removed static placeholder gaps that did not depend on the system:
+  - process collector no longer emits a fixed "snapshot-based … until event-driven connector
+    ingestion is active" note; the live probe result is reported with real socket status.
+  - network collector reports actual observed record counts and unassociated counts, with no
+    "until Phase 8" text.
+  - authentication collector no longer emits a fixed parser-scope note; only real source
+    readability, rotation, truncation, and parse gaps are reported.
+  - file collector no longer emits a fixed scoped-paths note; only real unreadable-file,
+    limit, inotify, and scan gaps are reported.
+- `src/core/profile.rs` capability lists now contain only implemented capabilities; stale
+  "not implemented (Phase 13 / Phase 6)" entries are gone and `print_capability` no longer
+  prints phase numbers.
+- `src/core/lifecycle.rs` and the SENTINEL health snapshot derive subsystem states/details
+  from real collector states; removed the stale duplicate `forensic-evidence = not-implemented
+  | Phase 12` and `response-enforcement = not-implemented | Phase 13` lines.
+- `tixsec network devices` command added; `tixsec update` now performs the native upgrade
+  path instead of returning "not implemented"; `tixsec incident show <missing>` returns a
+  clear "incident … was not found" error; `tixsec protect network verify` prints one clean
+  status line.

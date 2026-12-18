@@ -136,10 +136,8 @@ pub fn memory_status() -> Option<(u64, u64)> {
     }
 }
 
-fn read_password_hidden_windows(prompt: &str) -> Result<String> {
+pub fn read_hidden_password(prompt: &str) -> Result<String> {
     use std::io::{self, Write};
-    print!("{prompt}");
-    let _ = io::stdout().flush();
     let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
     if handle.is_null() {
         return Err(Error::permission(
@@ -153,6 +151,8 @@ fn read_password_hidden_windows(prompt: &str) -> Result<String> {
             let _ = SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT);
         }
     }
+    print!("{prompt}");
+    let _ = io::stdout().flush();
     let mut buffer = [0u16; 256];
     let mut read = 0u32;
     let ok = unsafe {
@@ -171,7 +171,7 @@ fn read_password_hidden_windows(prompt: &str) -> Result<String> {
     }
     println!();
     if ok == 0 || read == 0 {
-        return Err(Error::permission("operator password was not provided"));
+        return Err(Error::permission("hidden input was not provided"));
     }
     let length = (read as usize).saturating_sub(2);
     Ok(String::from_utf16_lossy(&buffer[..length])
@@ -179,15 +179,20 @@ fn read_password_hidden_windows(prompt: &str) -> Result<String> {
         .to_owned())
 }
 
-pub fn verify_operator(username: Option<&str>) -> Result<OperatorVerification> {
-    let account = match username {
-        Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
-        _ => current_username()
-            .ok_or_else(|| Error::permission("unable to determine the current Windows account"))?,
-    };
-    let password = read_password_hidden_windows(&format!("Windows password for {account}: "))?;
-    let user_wide = wide(&account);
-    let password_wide = wide(&password);
+pub fn verify_credentials(username: &str, password: &str) -> Result<OperatorVerification> {
+    let account = username.trim();
+    if account.is_empty() {
+        return Err(Error::invalid_argument(
+            "operating-system username is required",
+        ));
+    }
+    if password.is_empty() {
+        return Err(Error::invalid_argument(
+            "operating-system password is required",
+        ));
+    }
+    let user_wide = wide(account);
+    let password_wide = wide(password);
     let mut token: Handle = ptr::null_mut();
     let ok = unsafe {
         LogonUserW(
@@ -209,9 +214,19 @@ pub fn verify_operator(username: Option<&str>) -> Result<OperatorVerification> {
     }
     Ok(OperatorVerification {
         verified: true,
-        username: account,
+        username: account.to_owned(),
         method: "LogonUserW".to_owned(),
     })
+}
+
+pub fn verify_operator(username: Option<&str>) -> Result<OperatorVerification> {
+    let account = match username {
+        Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
+        _ => current_username()
+            .ok_or_else(|| Error::permission("unable to determine the current Windows account"))?,
+    };
+    let password = read_hidden_password(&format!("Windows password for {account}: "))?;
+    verify_credentials(&account, &password)
 }
 
 pub fn install_service() -> Result<()> {

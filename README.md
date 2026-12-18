@@ -50,6 +50,13 @@ Current status:
   Fresh `tixsec setup` enables protection by default and reaches `ACTIVE` when every mandatory
   collector is operational. Monitoring limitations (snapshot polling, unreadable files,
   unavailable privileged sources) remain listed explicitly in `tixsec gaps`.
+- **Dashboard relayout and system deployment complete:** the native Rust GUI now uses a
+  consistent box model across Overview, History, Incidents, Profile, and Settings with no
+  clipped panels at 1366×768, 1024×768, and 800×600; `tixsec test login` hides both username
+  and password input and compares them against local device accounts and the OS credential
+  service; `sudo tixsec install` installs the service binary, `/usr/local/bin/tixsec`
+  command, systemd unit, and readable system state, while `sudo tixsec uninstall` removes
+  the service, binaries, system state, and invoking user's local TIXSEC files.
 - **Still pending:** Windows/macOS collector and native GUI runtime validation on those
   operating systems, interactive PAM success validation with a real OS password, and
   privileged systemd/reboot validation on a root host.
@@ -96,8 +103,8 @@ tixsec activity     # recent activity
 tixsec check        # health and evidence check
 tixsec start
 tixsec stop
-sudo tixsec enable  # install native systemd service
-sudo tixsec disable # remove native systemd service
+sudo tixsec install   # install or update TIXSEC system-wide
+sudo tixsec uninstall # remove TIXSEC system-wide
 ```
 
 `tixsec gui` opens the responsive native X11/XWayland dashboard with Roboto typography, the original animated TIXSEC GIF logo, Font Awesome icons, dark/light themes, live resize support, DPI scaling, scrolling, and Overview, History, Incidents, Profile, and Settings pages. `tixsec dashboard` is the clean terminal view and adapts to terminal width.
@@ -128,6 +135,40 @@ tixsec protect auth on|off             # require OS auth for sensitive actions
 ```
 
 For the full feature and command guide, see [Complete system guide](docs/system-guide.md).
+
+## Publish, install, and update releases
+
+Build and publish the current version:
+
+```sh
+./scripts/publish-release.sh
+```
+
+When the GitHub CLI (`gh`) is authenticated, the script creates/updates the GitHub release
+`v<version>` with stable assets `tixsec-linux-x86_64.tar`, `tixsec-linux-aarch64.tar`, and
+their `.sha256` checksum files. Without `gh`, commit, push, and push a `v<version>` tag — the
+workflow in `.github/workflows/release.yml` builds and publishes the same assets.
+
+Download and install with one command (public repository, Linux):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/scripts/install-release.sh | sudo bash
+```
+
+The installer downloads the latest release archive, verifies its SHA-256 checksum, extracts
+the binary, and runs `tixsec install` system-wide.
+
+Update an installed system:
+
+```sh
+tixsec update --check   # check whether a newer release is published
+sudo tixsec update      # download, verify SHA-256, and install the latest release
+```
+
+`tixsec update` uses the system `curl` or `wget` for HTTPS download (no third-party Rust
+crates), verifies the published SHA-256 checksum, extracts the binary with the built-in
+USTAR reader, compares versions, and restarts the systemd service while preserving
+configuration and state. Set `TIXSEC_UPDATE_URL` to point at a custom release mirror.
 
 ## Local authentication demo
 
@@ -204,8 +245,8 @@ tixsec test          # choose a test interactively
 ./target/release/tixsec auth investigate 3
 ./target/release/tixsec service unit-preview
 ./target/release/tixsec service status
-sudo ./target/release/tixsec service install
-sudo ./target/release/tixsec service uninstall
+sudo ./target/release/tixsec install
+sudo ./target/release/tixsec uninstall
 ```
 
 `tixsec sentinel run` is the internal engine entry point used by start/service integration; it is not intended for normal administrative use.

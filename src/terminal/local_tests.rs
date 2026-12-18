@@ -8,7 +8,8 @@ use crate::core::humanize::{event_description, event_title, result_label, rule_l
 use crate::core::incident::IncidentStore;
 use crate::core::lifecycle::Application;
 use crate::core::network_policy::NetworkPolicy;
-use crate::core::profile::{AdministratorProfile, MachineProfile};
+use crate::core::operator_auth;
+use crate::core::profile::MachineProfile;
 use crate::core::selftest::run_self_tests;
 use crate::core::sentinel::SentinelSupervisor;
 use crate::core::test_session;
@@ -17,6 +18,33 @@ use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn test_paths() -> Result<(
+    crate::core::storage::StatePaths,
+    crate::core::storage::StatePaths,
+)> {
+    let mut application = Application::new()?;
+    let base = application.paths().clone();
+    let system_root = std::path::Path::new(crate::core::storage::SYSTEM_STATE_ROOT);
+    let writable = base.root != system_root
+        || crate::core::storage::current_effective_uid()?.unwrap_or(1000) == 0;
+    if writable {
+        application.ensure_required_files()?;
+        return Ok((base.clone(), base));
+    }
+    let uid = crate::core::storage::current_effective_uid()?.unwrap_or(1000);
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let test_root = runtime.join(format!("tixsec-test-{uid}"));
+    let mut builder = crate::platform::dir_builder_private();
+    builder
+        .recursive(true)
+        .create(&test_root)
+        .map_err(|error| Error::io("failed to create the isolated test folder", error))?;
+    let test = crate::core::storage::from_explicit_root(test_root);
+    Ok((base, test))
+}
 
 pub(super) fn run_test_menu() -> Result<()> {
     print_box(
@@ -44,9 +72,7 @@ pub(super) fn run_test_menu() -> Result<()> {
 }
 
 pub(super) fn run_system_test() -> Result<()> {
-    let mut application = Application::new()?;
-    application.ensure_required_files()?;
-    let paths = application.paths().clone();
+    let (paths, _) = test_paths()?;
     let mut passed = 0usize;
     let mut total = 0usize;
     print_box(
@@ -143,100 +169,60 @@ pub(super) fn run_system_test() -> Result<()> {
 }
 
 pub(super) fn run_login_test() -> Result<()> {
-    let mut application = Application::new()?;
-    application.ensure_required_files()?;
-    let paths = application.paths().clone();
-    let rules = RuleSet::load(&paths.rules).unwrap_or_default();
+    let (base, paths) = test_paths()?;
+    let rules = RuleSet::load(&base.rules).unwrap_or_default();
     let mut session = test_session::start(&paths, "login")?;
-    let machine = MachineProfile::load(&paths.profile)?;
-    let admin = AdministratorProfile::observe()?;
+    let machine = MachineProfile::load(&base.profile)?;
     let accounts = local_accounts();
-    let default_account = admin
-        .account_name
-        .clone()
-        .unwrap_or_else(|| "local user".to_owned());
-    let test_code = generate_test_code();
-    let mut header = vec![
+    let header = vec![
         "Mode: SIMULATION (temporary test data only)".to_owned(),
         format!(
             "Computer: {}  |  {}",
             machine.hostname, machine.operating_system_version
         ),
-        format!(
-            "Current account: {} ({})",
-            default_account,
-            if admin.privileged {
-                "Administrator"
-            } else {
-                "Local user"
-            }
-        ),
         format!("Test session: {}", session.session_id),
+        "Enter a username and password. Both are hidden while typing.".to_owned(),
+        "TIXSEC compares them with local accounts and the OS credential service.".to_owned(),
+        "Credentials are never stored. Simulated data stays in the test session.".to_owned(),
     ];
-    if !accounts.is_empty() {
-        let list = accounts
-            .iter()
-            .take(5)
-            .map(|(name, uid, _, _)| format!("{name} ({uid})"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        header.push(format!("Local accounts: {list}"));
-    }
-    header.push("No real sign-in is performed and no production records are changed.".to_owned());
-    header.push("A 4-digit test code was generated. Type ? to reveal it.".to_owned());
-    print_box("TIXSEC  |  Simulated sign-in test", &header, "36");
+    print_box("TIXSEC  |  Device sign-in verification test", &header, "36");
 
-    let account_input = read_input(&format!("Local account [{default_account}]: "))?;
-    let account = if account_input.is_empty() {
-        default_account.clone()
-    } else {
-        account_input
-    };
-    let account_exists =
-        accounts.iter().any(|(name, _, _, _)| name == &account) || account == default_account;
-    if !account_exists {
-        println!(
-            "{}",
-            style(
-                &format!("Account {account} is not in the local device account list. The simulation will record unknown-account attempts."),
-                "33"
-            )
-        );
+    let account = operator_auth::read_hidden_input("Username: ")?
+        .trim()
+        .to_owned();
+    if account.is_empty() {
+        return Err(Error::invalid_argument("a username is required"));
     }
+    let account_exists =
+        cfg!(target_os = "windows") || accounts.iter().any(|(name, _, _, _)| name == &account);
+    let comparison = if cfg!(target_os = "windows") {
+        "Local account comparison is handled by the Windows logon service."
+    } else if account_exists {
+        "Local account comparison: matches a local device account."
+    } else {
+        "Local account comparison: no matching local device account."
+    };
 
     for attempt in 1..=3 {
-        let mut code = String::new();
-        if account_exists {
-            loop {
-                let input = read_input("Test code (type ? to reveal): ")?;
-                if input == "?" {
-                    println!(
-                        "The test code for this session is: {}",
-                        style(&test_code, "1;33")
-                    );
-                    continue;
-                }
-                code = input;
-                break;
-            }
-        }
-        spinner("Checking the simulated local device account...", 6);
-        let matched = account_exists && code == test_code;
+        let password = operator_auth::read_hidden_input("Password: ")?;
+        spinner("Comparing credentials with the operating system...", 6);
         let now = unix_now()?;
+        let verified = operator_auth::verify_credentials(&account, &password);
+        let matched = verified.is_ok();
         if matched {
             let input = EventInput {
                 category: "authentication".to_owned(),
                 source: "test-session".to_owned(),
                 observed_unix: now,
                 collected_unix: now,
-                quality: "simulated;not_production".to_owned(),
+                quality: "simulated;os_verified;not_production".to_owned(),
                 actor: account.clone(),
                 process: "unavailable".to_owned(),
                 resource: "test/login".to_owned(),
                 operation: "ssh_login_attempt".to_owned(),
                 result: "accepted".to_owned(),
                 original: format!(
-                    "simulated=true; attempt={attempt}; account_exists={account_exists}; source=test-session"
+                    "simulated=true; os_verified=true; attempt={attempt}; account_exists={account_exists}; source=test-session"
                 ),
             };
             test_session::append_event(&paths, input)?;
@@ -244,9 +230,11 @@ pub(super) fn run_login_test() -> Result<()> {
             session.account = account.clone();
             test_session::save(&paths, &session)?;
             print_box(
-                "Access confirmed (simulation)",
+                "Access confirmed (OS credentials verified)",
                 &[
-                    format!("Account {account} matched the local device profile."),
+                    "The entered username and password were accepted by the operating system."
+                        .to_owned(),
+                    comparison.to_owned(),
                     "The simulated sign-in was recorded in the test session only.".to_owned(),
                     "Run 'tixsec test logout' to end the simulated session.".to_owned(),
                     "Run 'tixsec test stop' to clear all simulated data.".to_owned(),
@@ -265,23 +253,24 @@ pub(super) fn run_login_test() -> Result<()> {
             source: "test-session".to_owned(),
             observed_unix: now,
             collected_unix: now,
-            quality: "simulated;not_production".to_owned(),
+            quality: "simulated;os_verified;not_production".to_owned(),
             actor: account.clone(),
             process: "unavailable".to_owned(),
             resource: "test/login".to_owned(),
             operation: "ssh_login_attempt".to_owned(),
             result: result.to_owned(),
             original: format!(
-                "simulated=true; attempt={attempt}; account_exists={account_exists}; source=test-session"
+                "simulated=true; os_verified=false; attempt={attempt}; account_exists={account_exists}; source=test-session"
             ),
         };
         let detections = test_session::append_and_evaluate(&paths, input, &rules)?;
         match attempt {
             1 => {
                 print_box(
-                    "Attempt 1 of 3 - not confirmed",
+                    "Attempt 1 of 3 - credential verification failed",
                     &[
-                        "The account name and test code did not match.".to_owned(),
+                        "The operating system rejected the username and password.".to_owned(),
+                        comparison.to_owned(),
                         "Check the details and try again.".to_owned(),
                     ],
                     "33",
@@ -291,6 +280,8 @@ pub(super) fn run_login_test() -> Result<()> {
                 print_box(
                     "Attempt 2 of 3 - still not confirmed",
                     &[
+                        "The operating system rejected the username and password.".to_owned(),
+                        comparison.to_owned(),
                         "One more failed attempt will trigger TIXSEC's automatic response."
                             .to_owned(),
                     ],
@@ -300,7 +291,11 @@ pub(super) fn run_login_test() -> Result<()> {
             _ => {
                 print_box(
                     "Attempt 3 of 3 - TIXSEC reaction triggered",
-                    &["The repeated failed sign-in pattern is being assessed.".to_owned()],
+                    &[
+                        "The operating system rejected the username and password.".to_owned(),
+                        comparison.to_owned(),
+                        "The repeated failed sign-in pattern is being assessed.".to_owned(),
+                    ],
                     "31",
                 );
             }
@@ -317,7 +312,6 @@ pub(super) fn run_login_test() -> Result<()> {
                 "Security alert raised (simulation)",
                 &[
                     "Alert: Repeated failed sign-in attempts".to_owned(),
-                    format!("Account: {account}"),
                     incident_line,
                     "Review with: tixsec test show  |  Clear with: tixsec test stop".to_owned(),
                     "Production records were not changed.".to_owned(),
@@ -328,12 +322,9 @@ pub(super) fn run_login_test() -> Result<()> {
     }
     Ok(())
 }
-
 pub(super) fn run_file_test() -> Result<()> {
-    let mut application = Application::new()?;
-    application.ensure_required_files()?;
-    let paths = application.paths().clone();
-    let rules = RuleSet::load(&paths.rules).unwrap_or_default();
+    let (base, paths) = test_paths()?;
+    let rules = RuleSet::load(&base.rules).unwrap_or_default();
     let session = test_session::start(&paths, "file")?;
     let base = match std::env::var_os("TIXSEC_TEST_DIR") {
         Some(value) => {
@@ -498,9 +489,7 @@ pub(super) fn run_file_test() -> Result<()> {
 }
 
 pub(super) fn run_test_logout() -> Result<()> {
-    let mut application = Application::new()?;
-    application.ensure_required_files()?;
-    let paths = application.paths().clone();
+    let (_, paths) = test_paths()?;
     let session = test_session::logout(&paths)?;
     println!(
         "{}",
@@ -517,9 +506,7 @@ pub(super) fn run_test_logout() -> Result<()> {
 }
 
 pub(super) fn run_test_stop() -> Result<()> {
-    let mut application = Application::new()?;
-    application.ensure_required_files()?;
-    let paths = application.paths().clone();
+    let (_, paths) = test_paths()?;
     if !test_session::stop(&paths)? {
         return Err(Error::invalid_argument("no test session is active"));
     }
@@ -534,9 +521,7 @@ pub(super) fn run_test_stop() -> Result<()> {
 }
 
 pub(super) fn run_test_show() -> Result<()> {
-    let mut application = Application::new()?;
-    application.ensure_required_files()?;
-    let paths = application.paths().clone();
+    let (_, paths) = test_paths()?;
     let Some(session) = test_session::load(&paths)? else {
         println!("No test session is active.");
         return Ok(());
@@ -629,15 +614,6 @@ fn local_accounts() -> Vec<(String, u32, String, String)> {
             ))
         })
         .collect()
-}
-
-fn generate_test_code() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let value = ((nanos ^ ((std::process::id() as u128) << 16)) % 9000) + 1000;
-    value.to_string()
 }
 
 fn read_input(prompt: &str) -> Result<String> {

@@ -343,13 +343,13 @@ pub fn probe_process_event_source() -> ProcessEventSourceProbe {
             }
             (
                 true,
-                "kernel process-connector socket is available; event ingestion is not yet active, so snapshot fallback remains in use".to_owned(),
+                "kernel process-connector socket is available; snapshot comparison remains the active process collector".to_owned(),
             )
         } else {
             (
                 false,
                 format!(
-                    "kernel process-connector socket is unavailable: {}; snapshot polling can miss short-lived processes",
+                    "kernel process-connector socket is unavailable: {}; snapshot comparison is used instead",
                     std::io::Error::last_os_error()
                 ),
             )

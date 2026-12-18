@@ -170,10 +170,10 @@ fn profile_contains_actual_operating_system_observation_fields() {
             "Operating system: Linux",
             "Administrator profile:",
             "Local authority:",
-            "initial process observation: implemented",
-            "initial network observation: implemented",
-            "network observation and policy evaluation: implemented",
-            "OpenSSH sshd authentication monitoring: implemented",
+            "process observation and lifecycle tracking: implemented",
+            "network connection observation (TCP/UDP IPv4/IPv6): implemented",
+            "protected file integrity monitoring: implemented",
+            "authentication monitoring and attempt analysis: implemented",
         ],
     );
 }
@@ -207,7 +207,7 @@ fn configuration_show_and_validate_use_persisted_settings() {
             "Configuration:",
             "Format version: 1",
             "Protection enabled: true",
-            "protection_enabled does not make protection operational.",
+            "protection state is computed from mandatory gates (run 'tixsec protect gates').",
         ],
     );
     assert_success(
@@ -489,7 +489,7 @@ fn sentinel_starts_independently_reports_degraded_and_stops_cleanly() {
             "Protection state: ACTIVE",
             "SENTINEL running: yes",
             "sentinel-engine: operational (Independent background process is verified; all mandatory collectors are operational)",
-            "system-observation: degraded (Initial Linux process/network collectors are active; monitoring gaps are explicit)",
+            "system-observation: operational (All mandatory collectors (process, network, authentication, file) are operational)",
             "Collectors:",
             "process:",
             "network:",

@@ -5,6 +5,7 @@ use crate::core::events::{compact_store, EventStore, RetentionReport};
 use crate::core::evidence::verify_store_and_chain;
 use crate::core::incident::IncidentStore;
 use crate::core::recovery::{load_checkpoints, write_checkpoint};
+use crate::core::sentinel::SentinelSupervisor;
 use crate::core::storage::StatePaths;
 use crate::core::test_session;
 use std::collections::HashSet;
@@ -332,5 +333,66 @@ mod tests {
         assert!(status.valid);
         assert_eq!(status.record_count, 1);
         let _ = fs::remove_dir_all(&paths.root);
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResetReport {
+    pub stopped_engine: bool,
+    pub restarted_engine: bool,
+    pub cleared_events: bool,
+    pub cleared_evidence: bool,
+    pub cleared_incidents: u64,
+    pub cleared_attempts: bool,
+    pub cleared_recovery: bool,
+    pub cleared_test_session: bool,
+}
+
+pub fn reset_records(paths: &StatePaths) -> Result<ResetReport> {
+    let was_running = SentinelSupervisor::observe(paths)?.running;
+    if was_running {
+        SentinelSupervisor::stop(paths)?;
+    }
+    let cleared_events = remove_if_exists(&paths.events)?;
+    let cleared_evidence = remove_if_exists(&paths.evidence_chain)?;
+    let cleared_attempts = remove_if_exists(&crate::core::attempts::attempts_path(paths))?;
+    let cleared_recovery = remove_if_exists(&crate::core::recovery::checkpoints_path(paths))?;
+    let mut cleared_incidents = 0u64;
+    let incident_dir = paths.root.join("incidents");
+    if let Ok(entries) = fs::read_dir(&incident_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) == Some("incident") {
+                if fs::remove_file(&path).is_ok() {
+                    cleared_incidents += 1;
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(&paths.health);
+    let _ = fs::remove_file(&paths.sentinel_failure);
+    let cleared_test_session = crate::core::test_session::stop(paths).unwrap_or(false);
+    let restarted_engine = if was_running {
+        SentinelSupervisor::start(paths).is_ok()
+    } else {
+        false
+    };
+    Ok(ResetReport {
+        stopped_engine: was_running,
+        restarted_engine,
+        cleared_events,
+        cleared_evidence,
+        cleared_incidents,
+        cleared_attempts,
+        cleared_recovery,
+        cleared_test_session,
+    })
+}
+
+fn remove_if_exists(path: &Path) -> Result<bool> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(Error::io("failed to clear local record file", error)),
     }
 }

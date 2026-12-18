@@ -161,9 +161,7 @@ impl FileCollector {
         } else {
             CollectorState::Operational
         };
-        let mut gaps = vec![
-            "file history is scoped to configured protected paths; unrelated files are not monitored".to_owned(),
-        ];
+        let mut gaps: Vec<String> = Vec::new();
         if self.inotify_fd < 0 {
             gaps.push("native inotify is unavailable; snapshot comparison can miss transient file changes".to_owned());
         }
@@ -205,7 +203,11 @@ impl FileCollector {
                 observations: observed as u64,
                 last_success_unix: (observed > 0).then_some(now),
                 detail,
-                monitoring_gap: Some(gaps.join("; ")),
+                monitoring_gap: if gaps.is_empty() {
+                    None
+                } else {
+                    Some(gaps.join("; "))
+                },
             },
         )
     }

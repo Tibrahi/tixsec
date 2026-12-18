@@ -266,7 +266,10 @@ impl EventStore {
         }
         let mut options = OpenOptions::new();
         options.read(true).create(true).append(true);
-        crate::platform::apply_file_mode(&mut options, 0o600);
+        crate::platform::apply_file_mode(
+            &mut options,
+            crate::core::storage::file_mode_for(&self.path, 0o600),
+        );
         let mut file = options
             .open(&self.path)
             .map_err(|error| Error::io("failed to open event store for append", error))?;
@@ -630,7 +633,10 @@ fn recover_partial_tail(path: &Path) -> Result<()> {
     let recovery_path = recovery_dir.join(format!("partial-{timestamp}.bin"));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
-    crate::platform::apply_file_mode(&mut options, 0o600);
+    crate::platform::apply_file_mode(
+        &mut options,
+        crate::core::storage::file_mode_for(&recovery_path, 0o600),
+    );
     let mut recovery_file = options
         .open(&recovery_path)
         .map_err(|error| Error::io("failed to preserve partial event record", error))?;

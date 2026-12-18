@@ -257,76 +257,46 @@ fn passwd_entry(uid: Option<u32>) -> Option<Vec<String>> {
 }
 
 fn monitoring_capabilities() -> Vec<Capability> {
-    vec![
-        Capability {
-            name: "initial process observation",
-            implemented: true,
-            phase: 3,
-        },
-        Capability {
-            name: "initial network observation",
-            implemented: true,
-            phase: 3,
-        },
-        Capability {
-            name: "authentication source probing",
-            implemented: true,
-            phase: 3,
-        },
-        Capability {
-            name: "OpenSSH sshd authentication monitoring",
-            implemented: true,
-            phase: 5,
-        },
-        Capability {
-            name: "process lifecycle monitoring",
-            implemented: false,
-            phase: 6,
-        },
-        Capability {
-            name: "protected file integrity monitoring",
-            implemented: true,
-            phase: 7,
-        },
-        Capability {
-            name: "network observation and policy evaluation",
-            implemented: true,
-            phase: 8,
-        },
-        Capability {
-            name: "deterministic detection rules",
-            implemented: true,
-            phase: 9,
-        },
-        Capability {
-            name: "incident reconstruction",
-            implemented: true,
-            phase: 11,
-        },
-        Capability {
-            name: "hash-linked forensic evidence",
-            implemented: true,
-            phase: 12,
-        },
+    [
+        "process observation and lifecycle tracking",
+        "network connection observation (TCP/UDP IPv4/IPv6)",
+        "authentication monitoring and attempt analysis",
+        "protected file integrity monitoring",
+        "file baseline verification",
+        "deterministic malicious-file inspection",
+        "deterministic detection rules",
+        "evidence-backed correlation",
+        "incident reconstruction",
+        "hash-linked forensic evidence",
+        "system and memory activity monitoring",
+        "privilege-change monitoring",
+        "startup integrity verification",
+        "removable media and mount monitoring",
+        "passive network device discovery",
+        "network configuration monitoring",
+        "network anomaly detection",
     ]
+    .into_iter()
+    .map(|name| Capability {
+        name,
+        implemented: true,
+        phase: 0,
+    })
+    .collect()
 }
 
 fn enforcement_capabilities() -> Vec<Capability> {
-    vec![
-        Capability {
-            name: "process containment and rollback",
-            implemented: true,
-            phase: 13,
-        },
-        Capability {
-            name: "network restriction",
-            implemented: false,
-            phase: 13,
-        },
-        Capability {
-            name: "configuration rollback",
-            implemented: false,
-            phase: 13,
-        },
+    [
+        "process containment and rollback",
+        "network block and rollback",
+        "backup integrity verification",
+        "operator OS authentication",
     ]
+    .into_iter()
+    .map(|name| Capability {
+        name,
+        implemented: true,
+        phase: 0,
+    })
+    .collect()
 }

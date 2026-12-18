@@ -56,14 +56,18 @@ pub fn dir_builder_with_mode(mode: u32) -> DirBuilder {
 }
 
 pub fn set_private_dir(path: &Path) -> io::Result<()> {
+    set_dir_mode(path, 0o700)
+}
+
+pub fn set_dir_mode(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = (path, mode);
         Ok(())
     }
 }
@@ -266,4 +270,17 @@ pub fn install_service() -> crate::core::error::Result<()> {
 #[cfg(target_os = "macos")]
 pub fn install_service() -> crate::core::error::Result<()> {
     macos::install_service()
+}
+
+#[cfg(target_os = "windows")]
+pub fn verify_credentials(
+    username: &str,
+    password: &str,
+) -> crate::core::error::Result<crate::core::operator_auth::OperatorVerification> {
+    windows::verify_credentials(username, password)
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_hidden_password(prompt: &str) -> crate::core::error::Result<String> {
+    windows::read_hidden_password(prompt)
 }

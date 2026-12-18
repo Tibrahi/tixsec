@@ -60,3 +60,28 @@ subscription, and privileged systemd/reboot validation. Protection state is comp
   in an isolated namespace.
 - Native Win32 GDI and Cocoa/CoreGraphics dashboards added and compile-verified for Windows
   x86_64 and macOS x86_64/aarch64.
+
+## Phase 22 update (native dashboard relayout, hidden sign-in test, system deployment)
+
+- Native GUI box-model relayout: Overview panels size to content (all 4 collectors, 3 alerts,
+  full activity donut/legend/24-hour chart, wrapped monitoring limits), compact History and
+  Incident details, full Profile and Settings rows, DPI-aware stat cards, 92% initial window,
+  and responsive capture at 1366×768, 1024×768, 800×600, and 1920×1080.
+- `tixsec test login` now hides both username and password input, shows no default username,
+  compares the entered username with local device accounts, and verifies credentials through
+  PAM / `LogonUserW`; simulation stays isolated in a runtime directory when a system install
+  is active.
+- `sudo tixsec install` installs `/usr/local/sbin/tixsec`, `/usr/local/bin/tixsec`, the
+  systemd unit, and readable `/var/lib/tixsec` state; `sudo tixsec uninstall` removes the
+  service, binaries, system state, and invoking user's local TIXSEC files.
+
+## Phase 23 update (publish, download, and update)
+
+- Stable release assets `tixsec-linux-x86_64.tar`, `tixsec-linux-aarch64.tar` and `.sha256`
+  checksums, produced by `scripts/publish-release.sh` and the GitHub Actions release workflow.
+- One-command installer `scripts/install-release.sh` for
+  `curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/scripts/install-release.sh | sudo bash`.
+- `tixsec update` and `tixsec update --check` download the latest published release with
+  `curl`/`wget`, verify SHA-256, extract the binary with the native USTAR reader, compare
+  versions, install, and restart the service. `TIXSEC_UPDATE_URL` overrides the release base
+  URL for mirrors or local testing.

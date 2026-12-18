@@ -27,12 +27,29 @@ pub fn run() -> Result<()> {
     })?;
     let display_number = parse_display_number(&display)?;
     let cookie = read_xauthority(display_number).unwrap_or_default();
-    let theme_path = Application::new()
-        .ok()
-        .map(|application| application.paths().root.join("runtime/gui.theme"));
-    let privacy_path = Application::new()
-        .ok()
-        .map(|application| application.paths().root.join("runtime/gui.privacy"));
+    let preferences_dir = {
+        let root = Application::new()
+            .ok()
+            .map(|application| application.paths().root.clone());
+        match root {
+            Some(root) if root == std::path::Path::new(crate::core::storage::SYSTEM_STATE_ROOT) => {
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
+                    })
+                    .map(|base| base.join("tixsec"))
+            }
+            Some(root) => Some(root.join("runtime")),
+            None => None,
+        }
+    };
+    let theme_path = preferences_dir
+        .as_ref()
+        .map(|directory| directory.join("gui.theme"));
+    let privacy_path = preferences_dir
+        .as_ref()
+        .map(|directory| directory.join("gui.privacy"));
     let theme = Theme::load(theme_path.as_deref());
     let show_machine_id = load_machine_id_visibility(privacy_path.as_deref());
     let mut connection = X11Connection::connect(
@@ -330,12 +347,12 @@ fn initial_window_size(screen_width: u16, screen_height: u16) -> (i32, i32) {
     } else {
         screen_height as i32
     };
-    let width = ((screen_w * 85) / 100)
+    let width = ((screen_w * 92) / 100)
         .max(MIN_WIDTH.min(screen_w))
         .min(1440.max(MIN_WIDTH));
-    let height = ((screen_h * 85) / 100)
+    let height = ((screen_h * 92) / 100)
         .max(MIN_HEIGHT.min(screen_h))
-        .min(900.max(MIN_HEIGHT));
+        .min(960.max(MIN_HEIGHT));
     (width, height)
 }
 
@@ -1184,11 +1201,11 @@ mod tests {
         assert_eq!(compute_scale(&display, Some(96.0)), 1.0);
         assert_eq!(compute_scale(&display, Some(192.0)), 1.5);
         let (width, height) = initial_window_size(1920, 1080);
-        assert_eq!((width, height), (1440, 900));
+        assert_eq!((width, height), (1440, 960));
         let (width, height) = initial_window_size(800, 600);
-        assert_eq!((width, height), (680, 510));
+        assert_eq!((width, height), (736, 552));
         let (width, height) = initial_window_size(0, 0);
-        assert_eq!((width, height), (1440, 900));
+        assert_eq!((width, height), (1440, 960));
     }
 
     #[test]

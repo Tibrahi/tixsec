@@ -35,6 +35,51 @@ pub fn verify_operator(username: Option<&str>) -> Result<OperatorVerification> {
     }
 }
 
+pub fn verify_credentials(username: &str, password: &str) -> Result<OperatorVerification> {
+    let account = username.trim();
+    if account.is_empty() {
+        return Err(Error::invalid_argument(
+            "operating-system username is required",
+        ));
+    }
+    if password.is_empty() {
+        return Err(Error::invalid_argument(
+            "operating-system password is required",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        unix_pam::authenticate_pam(account, password)?;
+        Ok(OperatorVerification {
+            verified: true,
+            username: account.to_owned(),
+            method: "pam".to_owned(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        crate::platform::verify_credentials(account, password)
+    }
+}
+
+pub fn read_hidden_input(prompt: &str) -> Result<String> {
+    #[cfg(unix)]
+    {
+        unix_pam::read_password_hidden(prompt)
+    }
+    #[cfg(windows)]
+    {
+        crate::platform::read_hidden_password(prompt)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = prompt;
+        Err(Error::permission(
+            "hidden input is not supported on this platform",
+        ))
+    }
+}
+
 pub fn pam_library_available() -> bool {
     #[cfg(unix)]
     {
@@ -192,9 +237,7 @@ mod unix_pam {
         }
     }
 
-    fn read_password_hidden(prompt: &str) -> Result<String> {
-        print!("{prompt}");
-        let _ = io::stdout().flush();
+    pub fn read_password_hidden(prompt: &str) -> Result<String> {
         let mut saved: Option<Termios> = None;
         unsafe {
             if isatty(0) == 0 {
@@ -231,6 +274,8 @@ mod unix_pam {
                 }
             }
         }
+        print!("{prompt}");
+        let _ = io::stdout().flush();
         let mut line = String::new();
         let read = io::stdin().read_line(&mut line);
         if let Some(original) = saved {
@@ -239,11 +284,9 @@ mod unix_pam {
             }
         }
         println!();
-        read.map_err(|error| Error::io("failed to read operator password", error))?;
+        read.map_err(|error| Error::io("failed to read hidden input", error))?;
         if line.is_empty() {
-            return Err(Error::invalid_argument(
-                "operator password was not provided",
-            ));
+            return Err(Error::invalid_argument("hidden input was not provided"));
         }
         Ok(line.trim_end_matches(['\r', '\n']).to_owned())
     }
@@ -259,13 +302,22 @@ mod unix_pam {
                 })?,
         };
         let password = read_password_hidden(&format!("OS password for {account}: "))?;
+        authenticate_pam(&account, &password)?;
+        Ok(OperatorVerification {
+            verified: true,
+            username: account,
+            method: "pam".to_owned(),
+        })
+    }
+
+    pub fn authenticate_pam(account: &str, password: &str) -> Result<()> {
         let service =
             CString::new("tixsec").map_err(|_| Error::lifecycle("invalid PAM service"))?;
-        let user = CString::new(account.clone())
+        let user = CString::new(account)
             .map_err(|_| Error::invalid_argument("account name contains invalid characters"))?;
         let mut context = AuthContext {
-            username: account.clone(),
-            password: password.clone(),
+            username: account.to_owned(),
+            password: password.to_owned(),
         };
         let library_name = CString::new(pam_library_name())
             .map_err(|_| Error::lifecycle("invalid PAM library name"))?;
@@ -313,11 +365,7 @@ mod unix_pam {
                 ));
             }
         }
-        Ok(OperatorVerification {
-            verified: true,
-            username: account,
-            method: "pam".to_owned(),
-        })
+        Ok(())
     }
 }
 
