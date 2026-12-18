@@ -28,6 +28,16 @@ This assessment is Linux-first. No capability is considered operational beyond i
 | File history persistence | Unified event store | Implemented and tested |
 | Network process association | `/proc/net/*` inode + `/proc/<pid>/fd/*` | Implemented and tested |
 | Network policy evaluation | Local deterministic policy engine | Implemented; observation-only |
+| Deterministic detection rules | Native rule engine + persistent detection events | Implemented and tested |
+| Evidence-based correlation | Native deterministic correlation engine + persistent correlation events | Implemented and tested |
+| Incident reconstruction | Persistent incident records + event-store timeline reconstruction | Implemented and tested |
+| Forensic evidence hash chain | SHA-256 linked evidence chain + export verification | Implemented and tested |
+| Authorized process containment | Identity verification + SIGSTOP + state verification + rollback | Implemented and tested |
+| Native graphical dashboard | Direct X11 protocol over Rust Unix sockets | Implemented; validated under isolated Xvfb |
+| Complete terminal administration | Native Rust CLI + diagnostics/maintenance | Implemented and tested |
+| Native self-test suite | `tixsec selftest` | Implemented and validated |
+| Native release packaging | Rust USTAR writer | Implemented and tested |
+| Safe service upgrade | Native D-Bus service manager + `--replace` path | Implemented; root validation pending |
 
 ## B. Current capability limitations
 
@@ -55,5 +65,5 @@ This assessment is Linux-first. No capability is considered operational beyond i
 | Deterministic rules | Rust-native rules and scenarios | Feasible without crates |
 | SHA-256 and hash chain | Rust-native implementation with official vectors | Feasible; requires extensive validation |
 | Enforcement | Native process/network/OS restrictions | Requires root and result verification |
-| Desktop UI | Native Linux display protocol | Technically difficult; deferred until backend capabilities are real |
+| Desktop UI | Direct native X11 protocol | Implemented read-only; Wayland-native rendering remains future work |
 | Cross-platform expansion | Windows/macOS native APIs | Deferred until Linux release is complete |

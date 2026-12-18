@@ -194,6 +194,34 @@ impl EventStore {
         Ok(record)
     }
 
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let status = Self::verify_read_only(path)?;
+        if !status.valid {
+            return Err(Error::storage(format!(
+                "event store validation failed: {}",
+                status.issues.join("; ")
+            )));
+        }
+        let mut store = EventStore {
+            path: path.to_path_buf(),
+            last_sequence: 0,
+            record_count: 0,
+            seen_event_ids: HashSet::new(),
+        };
+        store.verify()?;
+        Ok(store)
+    }
+
+    pub fn verify_read_only(path: &Path) -> Result<EventStoreStatus> {
+        let mut store = EventStore {
+            path: path.to_path_buf(),
+            last_sequence: 0,
+            record_count: 0,
+            seen_event_ids: HashSet::new(),
+        };
+        store.verify()
+    }
+
     pub fn status(&self) -> EventStoreStatus {
         EventStoreStatus {
             path: self.path.clone(),

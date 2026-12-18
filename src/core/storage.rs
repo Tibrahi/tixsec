@@ -15,6 +15,8 @@ pub struct StatePaths {
     pub sentinel_failure: PathBuf,
     pub events: PathBuf,
     pub network_policy: PathBuf,
+    pub rules: PathBuf,
+    pub evidence_chain: PathBuf,
 }
 
 impl StatePaths {
@@ -44,6 +46,8 @@ impl StatePaths {
             sentinel_failure: root.join("runtime/sentinel-failure.snapshot"),
             events: root.join("events/events.log"),
             network_policy: root.join("config/network-policy.conf"),
+            rules: root.join("config/rules.conf"),
+            evidence_chain: root.join("evidence/chain.log"),
         })
     }
 
@@ -199,6 +203,8 @@ pub fn from_explicit_root(root: PathBuf) -> StatePaths {
         sentinel_failure: root.join("runtime/sentinel-failure.snapshot"),
         events: root.join("events/events.log"),
         network_policy: root.join("config/network-policy.conf"),
+        rules: root.join("config/rules.conf"),
+        evidence_chain: root.join("evidence/chain.log"),
         root,
     }
 }

@@ -1,5 +1,7 @@
 use crate::core::config::Config;
 use crate::core::dbus::SystemdClient;
+use crate::core::detection::RuleSet;
+use crate::core::enforcement::EnforcementPolicy;
 use crate::core::error::{Error, Result};
 use crate::core::network_policy::NetworkPolicy;
 use crate::core::profile::MachineProfile;
@@ -180,6 +182,8 @@ fn initialize_system_state(paths: &StatePaths) -> Result<()> {
     Config::initialize(&paths.config)?;
     MachineProfile::initialize(&paths.profile)?;
     NetworkPolicy::initialize(&paths.network_policy)?;
+    RuleSet::initialize(&paths.rules)?;
+    EnforcementPolicy::initialize(&paths.root.join("config/enforcement.conf"))?;
     Ok(())
 }
 

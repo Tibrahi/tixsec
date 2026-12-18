@@ -1,0 +1,439 @@
+use crate::core::error::{Error, Result};
+use crate::core::events::{EventRecord, EventStore};
+use crate::core::profile::PRODUCT_VERSION;
+use crate::core::sha256::sha256_hex;
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const CHAIN_FORMAT: &str = "tixsec-evidence-chain-v1";
+const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+const MANIFEST_FORMAT: &str = "tixsec-evidence-export-v1";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChainEntry {
+    pub chain_sequence: u64,
+    pub event_sequence: u64,
+    pub event_id: String,
+    pub event_line_sha256: String,
+    pub previous_hash: String,
+    pub record_hash: String,
+    pub category: String,
+    pub collected_unix: u64,
+}
+
+impl ChainEntry {
+    fn payload(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}",
+            CHAIN_FORMAT,
+            self.chain_sequence,
+            self.event_sequence,
+            self.event_id,
+            self.event_line_sha256,
+            self.previous_hash,
+            self.category,
+            self.collected_unix
+        )
+    }
+
+    fn render_line(&self) -> String {
+        [
+            CHAIN_FORMAT.to_owned(),
+            self.chain_sequence.to_string(),
+            self.event_sequence.to_string(),
+            self.event_id.clone(),
+            self.event_line_sha256.clone(),
+            self.previous_hash.clone(),
+            self.record_hash.clone(),
+            self.category.clone(),
+            self.collected_unix.to_string(),
+        ]
+        .join("\t")
+    }
+
+    fn parse_line(line: &str) -> Result<Self> {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() != 9 || fields[0] != CHAIN_FORMAT {
+            return Err(Error::storage("unsupported evidence chain record format"));
+        }
+        let entry = ChainEntry {
+            chain_sequence: fields[1]
+                .parse::<u64>()
+                .map_err(|_| Error::storage("evidence chain sequence is invalid"))?,
+            event_sequence: fields[2]
+                .parse::<u64>()
+                .map_err(|_| Error::storage("evidence chain event sequence is invalid"))?,
+            event_id: fields[3].to_owned(),
+            event_line_sha256: fields[4].to_owned(),
+            previous_hash: fields[5].to_owned(),
+            record_hash: fields[6].to_owned(),
+            category: fields[7].to_owned(),
+            collected_unix: fields[8]
+                .parse::<u64>()
+                .map_err(|_| Error::storage("evidence chain timestamp is invalid"))?,
+        };
+        let expected = format!("sha256:{}", sha256_hex(entry.payload().as_bytes()));
+        if entry.record_hash != expected {
+            return Err(Error::storage("evidence chain record hash mismatch"));
+        }
+        Ok(entry)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EvidenceVerificationReport {
+    pub chain_path: PathBuf,
+    pub chain_records: u64,
+    pub event_records: u64,
+    pub chain_continuity_valid: bool,
+    pub event_match_valid: bool,
+    pub issues: Vec<String>,
+}
+
+impl EvidenceVerificationReport {
+    pub fn valid(&self) -> bool {
+        self.chain_continuity_valid && self.event_match_valid && self.issues.is_empty()
+    }
+}
+
+pub struct EvidenceChain {
+    path: PathBuf,
+}
+
+impl EvidenceChain {
+    pub fn new(path: PathBuf) -> Self {
+        EvidenceChain { path }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn sync(&self, records: &[EventRecord]) -> Result<u64> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| Error::io("failed to create evidence chain directory", error))?;
+        }
+        if !self.path.exists() {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(&self.path)
+                .map_err(|error| Error::io("failed to create evidence chain", error))?;
+        }
+        let mut entries = read_chain_entries(&self.path)?;
+        let mut issues = Vec::new();
+        validate_chain(&entries, &mut issues);
+        if !issues.is_empty() {
+            return Err(Error::storage(format!(
+                "existing evidence chain is invalid: {}",
+                issues.join("; ")
+            )));
+        }
+        if entries.len() > records.len() {
+            return Err(Error::storage(
+                "evidence chain contains records missing from the event store",
+            ));
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            verify_entry_matches_record(entry, &records[index], &mut issues);
+        }
+        if !issues.is_empty() {
+            return Err(Error::storage(format!(
+                "evidence chain does not match the event store: {}",
+                issues.join("; ")
+            )));
+        }
+        let mut appended = 0u64;
+        for record in &records[entries.len()..] {
+            let chain_sequence = entries.len() as u64 + 1;
+            let previous_hash = entries
+                .last()
+                .map(|entry| entry.record_hash.clone())
+                .unwrap_or_else(|| GENESIS_HASH.to_owned());
+            let event_line_sha256 = sha256_hex(record.render_line().as_bytes());
+            let mut entry = ChainEntry {
+                chain_sequence,
+                event_sequence: record.sequence,
+                event_id: record.event_id.clone(),
+                event_line_sha256,
+                previous_hash,
+                record_hash: String::new(),
+                category: record.category.clone(),
+                collected_unix: record.collected_unix,
+            };
+            entry.record_hash = format!("sha256:{}", sha256_hex(entry.payload().as_bytes()));
+            let mut line = entry.render_line();
+            line.push('\n');
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(&self.path)
+                .map_err(|error| Error::io("failed to open evidence chain for append", error))?;
+            file.write_all(line.as_bytes())
+                .map_err(|error| Error::io("failed to append evidence chain record", error))?;
+            file.sync_all()
+                .map_err(|error| Error::io("failed to flush evidence chain record", error))?;
+            entries.push(entry);
+            appended += 1;
+        }
+        Ok(appended)
+    }
+
+    pub fn verify(&self, records: &[EventRecord]) -> Result<EvidenceVerificationReport> {
+        let entries = read_chain_entries(&self.path)?;
+        let mut issues = Vec::new();
+        let mut chain_continuity_valid = true;
+        for issue in chain_validation_issues(&entries) {
+            chain_continuity_valid = false;
+            issues.push(issue);
+        }
+        let mut event_match_valid = true;
+        if entries.len() != records.len() {
+            event_match_valid = false;
+            issues.push(format!(
+                "chain has {} records but event store has {}",
+                entries.len(),
+                records.len()
+            ));
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            if let Some(record) = records.get(index) {
+                let mut match_issues = Vec::new();
+                verify_entry_matches_record(entry, record, &mut match_issues);
+                if !match_issues.is_empty() {
+                    event_match_valid = false;
+                    issues.extend(match_issues);
+                }
+            }
+        }
+        Ok(EvidenceVerificationReport {
+            chain_path: self.path.clone(),
+            chain_records: entries.len() as u64,
+            event_records: records.len() as u64,
+            chain_continuity_valid,
+            event_match_valid,
+            issues,
+        })
+    }
+}
+
+fn read_chain_entries(path: &Path) -> Result<Vec<ChainEntry>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let text = fs::read_to_string(path)
+        .map_err(|error| Error::io("failed to read evidence chain", error))?;
+    let mut entries = Vec::new();
+    for (line_number, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let entry = ChainEntry::parse_line(line).map_err(|error| {
+            Error::storage(format!("evidence chain line {}: {error}", line_number + 1))
+        })?;
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+fn validate_chain(entries: &[ChainEntry], issues: &mut Vec<String>) {
+    issues.extend(chain_validation_issues(entries));
+}
+
+fn chain_validation_issues(entries: &[ChainEntry]) -> Vec<String> {
+    let mut issues = Vec::new();
+    let mut previous_hash = GENESIS_HASH.to_owned();
+    let mut seen_event_ids = HashSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let expected_sequence = index as u64 + 1;
+        if entry.chain_sequence != expected_sequence {
+            issues.push(format!(
+                "chain position {} has sequence {}, expected {}",
+                index + 1,
+                entry.chain_sequence,
+                expected_sequence
+            ));
+        }
+        if entry.previous_hash != previous_hash {
+            issues.push(format!(
+                "chain record {} previous hash does not match the prior record hash",
+                entry.chain_sequence
+            ));
+        }
+        let expected_hash = format!("sha256:{}", sha256_hex(entry.payload().as_bytes()));
+        if entry.record_hash != expected_hash {
+            issues.push(format!(
+                "chain record {} hash does not match its payload",
+                entry.chain_sequence
+            ));
+        }
+        if !seen_event_ids.insert(entry.event_id.clone()) {
+            issues.push(format!(
+                "duplicate event ID {} in evidence chain",
+                entry.event_id
+            ));
+        }
+        previous_hash = entry.record_hash.clone();
+    }
+    issues
+}
+
+fn verify_entry_matches_record(entry: &ChainEntry, record: &EventRecord, issues: &mut Vec<String>) {
+    let line_hash = sha256_hex(record.render_line().as_bytes());
+    if entry.event_sequence != record.sequence {
+        issues.push(format!(
+            "chain record {} event sequence does not match event store",
+            entry.chain_sequence
+        ));
+    }
+    if entry.event_id != record.event_id {
+        issues.push(format!(
+            "chain record {} event ID does not match event store",
+            entry.chain_sequence
+        ));
+    }
+    if entry.event_line_sha256 != line_hash {
+        issues.push(format!(
+            "event {} content hash does not match evidence chain",
+            record.event_id
+        ));
+    }
+}
+
+pub struct EvidenceExporter;
+
+impl EvidenceExporter {
+    pub fn export(
+        destination: &Path,
+        events_path: &Path,
+        chain_path: &Path,
+    ) -> Result<EvidenceExportReport> {
+        if destination.exists() {
+            return Err(Error::storage(
+                "export destination already exists; choose a new directory",
+            ));
+        }
+        let status = EventStore::verify_read_only(events_path)?;
+        if !status.valid {
+            return Err(Error::storage(format!(
+                "event store is invalid: {}",
+                status.issues.join("; ")
+            )));
+        }
+        let mut_store = EventStore::open_read_only(events_path)?;
+        let records = mut_store.read_all()?;
+        let chain = EvidenceChain::new(chain_path.to_path_buf());
+        let verification = chain.verify(&records)?;
+        if !verification.valid() {
+            return Err(Error::storage(format!(
+                "evidence chain verification failed: {}",
+                verification.issues.join("; ")
+            )));
+        }
+        fs::create_dir_all(destination)
+            .map_err(|error| Error::io("failed to create evidence export directory", error))?;
+        let export_events = destination.join("events.log");
+        let export_chain = destination.join("chain.log");
+        let events_bytes = fs::read(events_path)
+            .map_err(|error| Error::io("failed to read event store for export", error))?;
+        let chain_bytes = fs::read(chain_path)
+            .map_err(|error| Error::io("failed to read evidence chain for export", error))?;
+        fs::write(&export_events, &events_bytes)
+            .map_err(|error| Error::io("failed to write exported event store", error))?;
+        fs::write(&export_chain, &chain_bytes)
+            .map_err(|error| Error::io("failed to write exported evidence chain", error))?;
+        let exported_unix = unix_now();
+        let last_record_hash = records
+            .last()
+            .map(|record| format!("sha256:{}", sha256_hex(record.render_line().as_bytes())))
+            .unwrap_or_else(|| GENESIS_HASH.to_owned());
+        let manifest = format!(
+            "format = {MANIFEST_FORMAT}\nproduct = TIXSEC\nproduct_version = {PRODUCT_VERSION}\nexported_unix = {exported_unix}\nevent_count = {}\nchain_count = {}\nlast_event_id = {}\nlast_event_hash = {}\nevents_sha256 = {}\nchain_sha256 = {}\nverification = verified\n",
+            records.len(),
+            verification.chain_records,
+            records.last().map(|record| record.event_id.as_str()).unwrap_or("unavailable"),
+            last_record_hash,
+            sha256_hex(&events_bytes),
+            sha256_hex(&chain_bytes)
+        );
+        let manifest_path = destination.join("manifest.txt");
+        fs::write(&manifest_path, manifest.as_bytes())
+            .map_err(|error| Error::io("failed to write evidence export manifest", error))?;
+        Ok(EvidenceExportReport {
+            destination: destination.to_path_buf(),
+            event_count: records.len() as u64,
+            chain_count: verification.chain_records,
+            events_sha256: sha256_hex(&events_bytes),
+            chain_sha256: sha256_hex(&chain_bytes),
+        })
+    }
+
+    pub fn verify_export(destination: &Path) -> Result<EvidenceVerificationReport> {
+        let events_path = destination.join("events.log");
+        let chain_path = destination.join("chain.log");
+        let manifest_path = destination.join("manifest.txt");
+        let manifest = fs::read_to_string(&manifest_path)
+            .map_err(|error| Error::io("failed to read export manifest", error))?;
+        if !manifest.contains(&format!("format = {MANIFEST_FORMAT}")) {
+            return Err(Error::storage("unsupported evidence export manifest"));
+        }
+        let status = EventStore::verify_read_only(&events_path)?;
+        if !status.valid {
+            return Err(Error::storage(format!(
+                "exported event store is invalid: {}",
+                status.issues.join("; ")
+            )));
+        }
+        let store = EventStore::open_read_only(&events_path)?;
+        let records = store.read_all()?;
+        let chain = EvidenceChain::new(chain_path);
+        let report = chain.verify(&records)?;
+        let events_bytes = fs::read(&events_path)
+            .map_err(|error| Error::io("failed to read exported event store", error))?;
+        let chain_bytes = fs::read(chain.path())
+            .map_err(|error| Error::io("failed to read exported evidence chain", error))?;
+        let expected_events_hash = manifest_value(&manifest, "events_sha256");
+        let expected_chain_hash = manifest_value(&manifest, "chain_sha256");
+        if expected_events_hash.as_deref() != Some(sha256_hex(&events_bytes).as_str())
+            || expected_chain_hash.as_deref() != Some(sha256_hex(&chain_bytes).as_str())
+        {
+            let mut report = report;
+            report
+                .issues
+                .push("export manifest file hashes do not match".to_owned());
+            report.event_match_valid = false;
+            return Ok(report);
+        }
+        Ok(report)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EvidenceExportReport {
+    pub destination: PathBuf,
+    pub event_count: u64,
+    pub chain_count: u64,
+    pub events_sha256: String,
+    pub chain_sha256: String,
+}
+
+fn manifest_value(manifest: &str, key: &str) -> Option<String> {
+    manifest.lines().find_map(|line| {
+        let (name, value) = line.split_once(" = ")?;
+        (name == key).then_some(value.to_owned())
+    })
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
+}

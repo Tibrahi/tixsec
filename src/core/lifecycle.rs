@@ -1,4 +1,6 @@
 use crate::core::config::Config;
+use crate::core::detection::RuleSet;
+use crate::core::enforcement::EnforcementPolicy;
 use crate::core::error::{Error, Result};
 use crate::core::network_policy::NetworkPolicy;
 use crate::core::observation::CollectorState;
@@ -94,6 +96,8 @@ impl Application {
             self.config = Some(Config::initialize(&self.paths.config)?);
             self.profile = Some(MachineProfile::initialize(&self.paths.profile)?);
             NetworkPolicy::initialize(&self.paths.network_policy)?;
+            RuleSet::initialize(&self.paths.rules)?;
+            EnforcementPolicy::initialize(&self.paths.root.join("config/enforcement.conf"))?;
             Ok(())
         })();
         if let Err(error) = initialization {
@@ -225,6 +229,10 @@ impl Application {
             event_subsystem_status(installed, sentinel),
             authentication_subsystem_status(installed, sentinel),
             file_integrity_subsystem_status(installed, sentinel),
+            detection_subsystem_status(installed, sentinel),
+            correlation_subsystem_status(installed, sentinel),
+            incident_subsystem_status(installed, sentinel),
+            evidence_subsystem_status(installed, sentinel),
             SubsystemStatus {
                 name: "forensic-evidence",
                 state: SubsystemState::NotImplemented,
@@ -232,8 +240,16 @@ impl Application {
             },
             SubsystemStatus {
                 name: "response-enforcement",
-                state: SubsystemState::NotImplemented,
-                detail: "Verified enforcement is scheduled for Phase 13",
+                state: if installed {
+                    SubsystemState::Operational
+                } else {
+                    SubsystemState::Unavailable
+                },
+                detail: if installed {
+                    "Authorized reversible process containment is available with verified rollback"
+                } else {
+                    "Local foundation has not been initialized"
+                },
             },
         ]
     }
@@ -368,6 +384,70 @@ fn file_integrity_subsystem_status(installed: bool, sentinel: &SentinelStatus) -
             state: SubsystemState::Unavailable,
             detail: "No protected file path is currently observable",
         },
+    }
+}
+
+fn detection_subsystem_status(installed: bool, sentinel: &SentinelStatus) -> SubsystemStatus {
+    if installed && sentinel.running {
+        SubsystemStatus {
+            name: "detection-engine",
+            state: SubsystemState::Operational,
+            detail: "Versioned deterministic rules are loaded and detections are persisted with evidence references",
+        }
+    } else {
+        SubsystemStatus {
+            name: "detection-engine",
+            state: SubsystemState::Unavailable,
+            detail: "Detection rules run only while SENTINEL is active",
+        }
+    }
+}
+
+fn correlation_subsystem_status(installed: bool, sentinel: &SentinelStatus) -> SubsystemStatus {
+    if installed && sentinel.running {
+        SubsystemStatus {
+            name: "correlation-engine",
+            state: SubsystemState::Operational,
+            detail: "Deterministic correlations preserve evidence references and distinguish direct from weak associations",
+        }
+    } else {
+        SubsystemStatus {
+            name: "correlation-engine",
+            state: SubsystemState::Unavailable,
+            detail: "Correlation runs only while SENTINEL is active",
+        }
+    }
+}
+
+fn incident_subsystem_status(installed: bool, sentinel: &SentinelStatus) -> SubsystemStatus {
+    if installed && sentinel.running {
+        SubsystemStatus {
+            name: "incident-engine",
+            state: SubsystemState::Operational,
+            detail: "Detections create persistent incident records with reconstructed timelines and evidence references",
+        }
+    } else {
+        SubsystemStatus {
+            name: "incident-engine",
+            state: SubsystemState::Unavailable,
+            detail: "Incident reconstruction runs only while SENTINEL is active",
+        }
+    }
+}
+
+fn evidence_subsystem_status(installed: bool, sentinel: &SentinelStatus) -> SubsystemStatus {
+    if installed && sentinel.running {
+        SubsystemStatus {
+            name: "forensic-evidence",
+            state: SubsystemState::Operational,
+            detail: "SHA-256 hash-linked evidence chain is synchronized and exportable",
+        }
+    } else {
+        SubsystemStatus {
+            name: "forensic-evidence",
+            state: SubsystemState::Unavailable,
+            detail: "Evidence chain synchronization runs only while SENTINEL is active",
+        }
     }
 }
 

@@ -15,8 +15,14 @@
 | R-08 | Interrupted event writes may corrupt future storage | Evidence loss | Medium | Phase 4 must implement append recovery and corruption detection |
 | R-08A | Snapshot network polling can miss short-lived connections | Incomplete network footprint | High | Explicit gap remains; evaluate netlink event ingestion before claiming complete visibility |
 | R-08B | Network policy denial is observation-only | Users may expect blocking | Medium-High | Status and event records explicitly state enforcement=false |
+| R-08C | Detection rules can produce false positives or miss activity outside collector coverage | Incorrect alerting or missed threat | Medium | Rules are explicit, versioned, explainable, thresholded, and reference supporting events; coverage gaps remain visible |
+| R-08D | Weak correlation could be misread as causation | Incorrect investigation conclusion | Medium | Weak links are marked medium confidence and causal_claim=false; evidence basis is recorded |
+| R-08E | Incident reconstruction may be incomplete when evidence is missing or attribution is unavailable | Incomplete investigation | Medium | Missing evidence and unknown information are explicitly listed; conclusions remain traceable to stored events |
+| R-08F | Root-level attacker can rewrite both events and local hash chain | Integrity assurance limitation | High | Document trust boundary; use external trusted anchor if authenticity is required |
+| R-08G | Enforcement can disrupt a process if misused | Availability loss | Medium | Requires `--yes`, stable identity verification, policy check, OS permission check, post-action verification, and reversible rollback |
+| R-08H | Environment-dependent tests cannot run inside restricted sandboxes | Validation gaps if not rerun outside sandbox | Medium | Marked ignored and documented; rerun on a normal local session |
 | R-09 | Zero third-party crates increases native integration complexity | Schedule/protocol risk | High | D-Bus and collectors are implemented directly and tested |
-| R-10 | Desktop implementation under zero-library constraints is difficult | Phase 14 delay | High | Dashboard deferred until real security backend is implemented |
+| R-10 | Native X11 dashboard depends on X11/XWayland and a simple core font | UI may not run on pure Wayland sessions | Medium | X11 support implemented directly; Wayland-native rendering remains a documented limitation |
 | R-11 | Event volume can exhaust storage or memory | Engine failure | Medium | Bounded queues, overflow accounting, and explicit degradation in later phases |
 | R-12 | Enforcement could disrupt the system | Availability loss | Medium-High | Authorization, policy, verification, rollback, and response records |
 | R-13 | Temporal proximity could be mistaken for causation | False conclusions | Medium | Future correlation must distinguish direct, inferred, and temporal-only relationships |

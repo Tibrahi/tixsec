@@ -13,6 +13,15 @@ Current status:
 - **Phase 6 complete for snapshot-based process lifecycle tracking:** stable process-instance identity, PID-reuse detection, parent-child evidence, and historical process investigation. Event-driven process-connector ingestion remains an explicit gap.
 - **Phase 7 complete for protected-file integrity:** configurable protected paths, metadata and streaming SHA-256 observations, native inotify events, and persistent file history.
 - **Phase 8 complete for network observation and policy evaluation:** real `/proc/net` connections, socket-inode process association, deterministic local policies, and persistent network/policy events. Enforcement remains observation-only.
+- **Phase 9 complete for deterministic detection:** versioned rules, thresholds, time windows, evidence-backed findings, persistent detections, and alert commands.
+- **Phase 10 complete for event correlation:** evidence-referenced relationships, confidence levels, non-causal weak associations, and persistent correlation records.
+- **Phase 11 complete for incident reconstruction:** persistent incidents, ordered timelines, evidence references, missing-information reporting, and lifecycle commands.
+- **Phase 12 complete for forensic evidence:** SHA-256 hash-linked evidence chain, continuity verification, tamper detection, and verifiable evidence export.
+- **Phase 13 complete for controlled process containment:** explicit `--yes` approval, stable identity verification, `SIGSTOP` containment, `SIGCONT` rollback, post-action verification, and audit records.
+- **Phase 14 complete for native dashboard:** direct X11 native graphical dashboard with live read-only TIXSEC data and no third-party UI crates.
+- **Phase 15 complete for terminal administration:** diagnostics, maintenance, rule/policy validation, collector/gap views, and administrative commands for every implemented subsystem.
+- **Phase 16 complete for validation:** non-destructive self-tests, corruption/recovery checks, evidence tamper tests, deterministic detection/correlation tests, and enforcement approval tests.
+- **Phase 17 implemented for Linux release preparation:** native USTAR packaging, safe upgrade command, user/admin/security/troubleshooting documentation. Privileged service installation and reboot validation remain pending.
 
 TIXSEC does **not** yet persist events, detect threats, preserve forensic evidence, enforce restrictions, or provide a dashboard. Protection therefore remains `DEGRADED`, never `ACTIVE`.
 
@@ -37,6 +46,7 @@ cargo test -- --ignored   # local Unix socket / systemd-dependent tests where pe
 
 ```sh
 tixsec setup        # initialize and start locally
+tixsec gui          # native graphical dashboard
 tixsec dashboard    # clean terminal dashboard
 tixsec activity     # recent activity
 tixsec check        # health and evidence check
@@ -64,6 +74,23 @@ The graphical desktop is not implemented yet. `dashboard` is a clean terminal vi
 ./target/release/tixsec events status
 ./target/release/tixsec events verify
 ./target/release/tixsec events tail 10
+./target/release/tixsec doctor
+./target/release/tixsec selftest
+./target/release/tixsec package
+./target/release/tixsec maintenance
+./target/release/tixsec collectors
+./target/release/tixsec gaps
+./target/release/tixsec alerts 20
+./target/release/tixsec correlations 20
+./target/release/tixsec enforcement
+./target/release/tixsec contain <identity> --yes
+./target/release/tixsec release <identity> --yes
+./target/release/tixsec evidence verify
+./target/release/tixsec evidence export /tmp/tixsec-export
+./target/release/tixsec evidence check-export /tmp/tixsec-export
+./target/release/tixsec incidents
+./target/release/tixsec incident show <id>
+./target/release/tixsec rules
 ./target/release/tixsec network status
 ./target/release/tixsec network policy show
 ./target/release/tixsec network policy validate
@@ -97,3 +124,18 @@ sudo ./target/release/tixsec service uninstall
 - [Phase 6 engineering report](docs/phase-06-report.md)
 - [Phase 7 engineering report](docs/phase-07-report.md)
 - [Phase 8 engineering report](docs/phase-08-report.md)
+- [Phase 9 engineering report](docs/phase-09-report.md)
+- [Phase 10 engineering report](docs/phase-10-report.md)
+- [Phase 11 engineering report](docs/phase-11-report.md)
+- [Phase 12 engineering report](docs/phase-12-report.md)
+- [Phase 13 engineering report](docs/phase-13-report.md)
+- [Phase 14 engineering report](docs/phase-14-report.md)
+- [Phase 15 engineering report](docs/phase-15-report.md)
+- [Phase 16 engineering report](docs/phase-16-report.md)
+- [Phase 17 engineering report](docs/phase-17-report.md)
+- [User guide](docs/user-guide.md)
+- [Administrator guide](docs/admin-guide.md)
+- [Security guide](docs/security.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Known limitations](docs/known-limitations.md)
+- [Release notes](docs/release-notes.md)

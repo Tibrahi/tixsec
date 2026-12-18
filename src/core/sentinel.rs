@@ -1,6 +1,10 @@
 use crate::core::config::Config;
+use crate::core::correlation::{CorrelationEngine, CorrelationFinding, CORRELATION_VERSION};
+use crate::core::detection::{DetectionFinding, RuleSet};
 use crate::core::error::{Error, Result};
 use crate::core::events::{EventInput, EventStore};
+use crate::core::evidence::EvidenceChain;
+use crate::core::incident::IncidentStore;
 use crate::core::network_policy::{NetworkPolicy, NetworkPolicyDecision};
 use crate::core::observation::{
     AuthenticationObservation, CollectorSet, CollectorStatus, NetworkObservation, ObservationBatch,
@@ -214,6 +218,9 @@ pub struct SentinelEngine {
     previous_network_fingerprints: HashSet<String>,
     network_policy: Option<NetworkPolicy>,
     network_policy_evaluations: HashSet<String>,
+    detection_rules: Option<RuleSet>,
+    known_findings: HashSet<String>,
+    known_correlations: HashSet<String>,
 }
 
 impl SentinelEngine {
@@ -244,6 +251,9 @@ impl SentinelEngine {
             previous_network_fingerprints: HashSet::new(),
             network_policy: None,
             network_policy_evaluations: HashSet::new(),
+            detection_rules: None,
+            known_findings: HashSet::new(),
+            known_correlations: HashSet::new(),
         };
         engine.write_pid_record()?;
         engine.write_health()?;
@@ -267,6 +277,23 @@ impl SentinelEngine {
                 return engine.fail(format!("event store validation failed: {error}"));
             }
         }
+        match RuleSet::load(&engine.paths.rules) {
+            Ok(rules) => engine.detection_rules = Some(rules),
+            Err(error) => {
+                return engine.fail(format!("detection rules load failed: {error}"));
+            }
+        }
+        if let Some(store) = engine.event_store.as_ref() {
+            match store.read_all() {
+                Ok(records) => {
+                    engine.load_known_findings(&records);
+                    engine.load_known_correlations(&records);
+                }
+                Err(error) => {
+                    return engine.fail(format!("detection history load failed: {error}"));
+                }
+            }
+        }
         engine
             .observation_engine
             .update_file_targets(&config.protected_paths);
@@ -275,6 +302,18 @@ impl SentinelEngine {
         engine.apply_process_event_source_gap();
         if let Err(error) = engine.persist_observations(&initial_observations) {
             return engine.fail(format!("event persistence failed: {error}"));
+        }
+        if let Err(error) = engine.run_detection() {
+            return engine.fail(format!("detection evaluation failed: {error}"));
+        }
+        if let Err(error) = engine.run_correlation() {
+            return engine.fail(format!("correlation evaluation failed: {error}"));
+        }
+        if let Err(error) = engine.run_incidents() {
+            return engine.fail(format!("incident reconstruction failed: {error}"));
+        }
+        if let Err(error) = engine.sync_evidence_chain() {
+            return engine.fail(format!("evidence chain synchronization failed: {error}"));
         }
         engine.collectors = initial_observations.collectors;
         engine.state = "DEGRADED";
@@ -322,17 +361,120 @@ impl SentinelEngine {
         config.validate()?;
         MachineProfile::load(&self.paths.profile)?;
         self.network_policy = Some(NetworkPolicy::load(&self.paths.network_policy)?);
+        self.detection_rules = Some(RuleSet::load(&self.paths.rules)?);
         self.observation_engine
             .update_file_targets(&config.protected_paths);
         let observations = self.observation_engine.collect(unix_now()?);
         self.monitoring_gaps = observations.monitoring_gaps();
         self.apply_process_event_source_gap();
         self.persist_observations(&observations)?;
+        self.run_detection()?;
+        self.run_correlation()?;
+        self.run_incidents()?;
+        self.sync_evidence_chain()?;
         self.collectors = observations.collectors;
         if self.state != "DEGRADED" {
             return Err(Error::lifecycle(
                 "SENTINEL entered an invalid runtime state",
             ));
+        }
+        Ok(())
+    }
+
+    fn load_known_findings(&mut self, records: &[crate::core::events::EventRecord]) {
+        for record in records {
+            if record.category == "detection" {
+                if let Some(key) = record
+                    .original
+                    .split_once("finding_key=")
+                    .and_then(|(_, rest)| rest.split(';').next())
+                {
+                    self.known_findings.insert(key.trim().to_owned());
+                }
+            }
+        }
+    }
+
+    fn load_known_correlations(&mut self, records: &[crate::core::events::EventRecord]) {
+        for record in records {
+            if record.category == "correlation" {
+                if let Some(key) = record
+                    .original
+                    .split_once("correlation_key=")
+                    .and_then(|(_, rest)| rest.split(';').next())
+                {
+                    self.known_correlations.insert(key.trim().to_owned());
+                }
+            }
+        }
+    }
+
+    fn sync_evidence_chain(&mut self) -> Result<()> {
+        let records = match self.event_store.as_ref() {
+            Some(store) => store.read_all()?,
+            None => return Ok(()),
+        };
+        let chain = EvidenceChain::new(self.paths.evidence_chain.clone());
+        chain.sync(&records)?;
+        Ok(())
+    }
+
+    fn run_incidents(&mut self) -> Result<()> {
+        let records = match self.event_store.as_ref() {
+            Some(store) => store.read_all()?,
+            None => return Ok(()),
+        };
+        let store = IncidentStore::new(&self.paths.root);
+        let now = unix_now()?;
+        for record in &records {
+            if record.category == "detection" && record.operation == "rule_matched" {
+                store.create_from_detection(record, now)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn run_correlation(&mut self) -> Result<()> {
+        let records = match self.event_store.as_ref() {
+            Some(store) => store.read_all()?,
+            None => return Ok(()),
+        };
+        let report = CorrelationEngine::correlate(&records);
+        for finding in report.findings {
+            if self.known_correlations.contains(&finding.correlation_key) {
+                continue;
+            }
+            let event = correlation_event(&finding, unix_now()?);
+            self.append_event(event)?;
+            self.known_correlations.insert(finding.correlation_key);
+        }
+        Ok(())
+    }
+
+    fn run_detection(&mut self) -> Result<()> {
+        let records = match self.event_store.as_ref() {
+            Some(store) => store.read_all()?,
+            None => return Ok(()),
+        };
+        let findings = match self.detection_rules.as_ref() {
+            Some(rules) => rules.evaluate(&records),
+            None => return Err(Error::lifecycle("detection rules are not loaded")),
+        };
+        for finding in findings {
+            if self.known_findings.contains(&finding.finding_key) {
+                continue;
+            }
+            let event = detection_event(
+                &finding,
+                self.detection_rules
+                    .as_ref()
+                    .map(|rules| rules.version)
+                    .unwrap_or_default(),
+                &self.paths.rules,
+                unix_now()?,
+            );
+            self.append_event(event)?;
+            self.known_findings.insert(finding.finding_key);
         }
         Ok(())
     }
@@ -853,6 +995,72 @@ fn authentication_event(observation: &AuthenticationObservation) -> EventInput {
         },
         result: observation.result.clone(),
         original: observation.raw.clone(),
+    }
+}
+
+fn correlation_event(finding: &CorrelationFinding, now: u64) -> EventInput {
+    EventInput {
+        category: "correlation".to_owned(),
+        source: "tixsec:correlation-engine".to_owned(),
+        observed_unix: now,
+        collected_unix: now,
+        quality: format!("deterministic_correlation;version={CORRELATION_VERSION}"),
+        actor: if finding.relation.starts_with("authentication_") {
+            finding.subject.clone()
+        } else {
+            "unavailable".to_owned()
+        },
+        process: if finding.relation.contains("process") {
+            finding.object.clone()
+        } else {
+            "unavailable".to_owned()
+        },
+        resource: finding.relation.clone(),
+        operation: "entities_correlated".to_owned(),
+        result: finding.confidence.clone(),
+        original: format!(
+            "correlation_key={}; relation={}; subject={}; object={}; evidence={}; confidence={}; causal_claim={}; basis={}",
+            finding.correlation_key,
+            finding.relation,
+            finding.subject,
+            finding.object,
+            finding.evidence_event_ids.join(","),
+            finding.confidence,
+            finding.causal_claim,
+            finding.basis
+        ),
+    }
+}
+
+fn detection_event(
+    finding: &DetectionFinding,
+    rules_version: u32,
+    rules_path: &std::path::Path,
+    now: u64,
+) -> EventInput {
+    EventInput {
+        category: "detection".to_owned(),
+        source: rules_path.to_string_lossy().into_owned(),
+        observed_unix: now,
+        collected_unix: now,
+        quality: format!(
+            "deterministic_rule_evaluation;rules_version={rules_version};rule_version={}",
+            finding.rule_version
+        ),
+        actor: finding.group.clone(),
+        process: "unavailable".to_owned(),
+        resource: finding.rule_id.clone(),
+        operation: "rule_matched".to_owned(),
+        result: finding.severity.label().to_owned(),
+        original: format!(
+            "rule_id={}; rule_version={}; rules_version={}; finding_key={}; evidence={}; reason={}",
+            finding.rule_id,
+            finding.rule_version,
+            rules_version,
+            finding.finding_key,
+            finding.evidence_event_ids.join(","),
+            finding.reason
+        ),
     }
 }
 

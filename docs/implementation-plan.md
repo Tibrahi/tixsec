@@ -81,9 +81,35 @@ Implemented real connection observation, socket-inode process association, deter
 
 Sequence: authentication, process lifecycle, file integrity, network policy. Each phase must use real observations and report attribution and coverage limits.
 
-## Phases 9–13 — Detection through response
+## Phase 9 — Deterministic detection rule engine
 
-**Status: not started**
+**Status: complete**
+
+Implemented versioned rules, exact matching, result lists/exclusions, thresholds, time windows, deterministic findings, persistent detection events, and alert/rules commands.
+
+## Phase 10 — Evidence-based event correlation
+
+**Status: complete**
+
+Implemented deterministic evidence references, process-network correlation, parent-child correlation, detection-evidence links, weak shared-address correlation, confidence levels, and duplicate prevention.
+
+## Phase 11 — Incident footprint and timeline reconstruction
+
+**Status: complete**
+
+Implemented persistent incident records, deterministic timelines, evidence references, lifecycle states, missing-evidence reporting, and terminal incident reports.
+
+## Phase 12 — SHA-256 forensic evidence
+
+**Status: complete**
+
+Implemented hash-linked evidence records, continuity verification, event-store matching, tamper detection, export metadata, and export verification.
+
+## Phase 13 — Response and enforcement
+
+**Status: complete for reversible process containment**
+
+Implemented explicit authorization, identity verification, policy checks, SIGSTOP/SIGCONT enforcement, post-action verification, rollback records, and audit events. Network/config enforcement remains future work.
 
 Sequence: deterministic rules, correlation, footprint reconstruction, forensic evidence, verified enforcement.
 

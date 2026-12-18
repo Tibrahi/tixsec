@@ -293,14 +293,29 @@ fn monitoring_capabilities() -> Vec<Capability> {
             implemented: true,
             phase: 8,
         },
+        Capability {
+            name: "deterministic detection rules",
+            implemented: true,
+            phase: 9,
+        },
+        Capability {
+            name: "incident reconstruction",
+            implemented: true,
+            phase: 11,
+        },
+        Capability {
+            name: "hash-linked forensic evidence",
+            implemented: true,
+            phase: 12,
+        },
     ]
 }
 
 fn enforcement_capabilities() -> Vec<Capability> {
     vec![
         Capability {
-            name: "process containment",
-            implemented: false,
+            name: "process containment and rollback",
+            implemented: true,
             phase: 13,
         },
         Capability {

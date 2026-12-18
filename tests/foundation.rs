@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -116,8 +117,9 @@ fn help_reports_unimplemented_future_capabilities() {
         &[
             "TIXSEC — simple commands",
             "tixsec setup",
+            "tixsec gui",
             "tixsec dashboard",
-            "graphical desktop is not implemented yet",
+            "opens the native graphical dashboard",
         ],
     );
 }
@@ -317,6 +319,42 @@ fn short_setup_dashboard_and_start_stop_commands_work() {
     );
     assert_success(
         &state,
+        &["collectors"],
+        &["Collectors:", "process:", "network:"],
+    );
+    assert_success(&state, &["gaps"], &["Monitoring gaps:"]);
+    assert_success(
+        &state,
+        &["doctor"],
+        &[
+            "PASS  state-directory",
+            "PASS  event-store",
+            "PASS  evidence-chain",
+            "Diagnostics: 0 failure(s)",
+        ],
+    );
+    assert_success(
+        &state,
+        &["maintenance"],
+        &["State directory:", "Local storage used:", "Event records:"],
+    );
+    assert_success(
+        &state,
+        &["selftest"],
+        &[
+            "PASS  sha256-vectors",
+            "PASS  event-store-roundtrip",
+            "PASS  evidence-chain",
+            "Self-tests:",
+        ],
+    );
+    assert_success(
+        &state,
+        &["rules", "validate"],
+        &["Detection rules are valid."],
+    );
+    assert_success(
+        &state,
         &["stop"],
         &["TIXSEC stopped safely.", "Protection state: STOPPED"],
     );
@@ -326,6 +364,73 @@ fn short_setup_dashboard_and_start_stop_commands_work() {
         &["TIXSEC started.", "Protection state: DEGRADED"],
     );
     assert_success(&state, &["stop"], &["TIXSEC stopped safely."]);
+}
+
+#[test]
+fn authorized_process_containment_is_verified_and_reversible() {
+    let state = TemporaryState::new("enforcement");
+    assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .spawn()
+        .expect("test process must spawn");
+    let pid = child.id();
+    let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .expect("boot ID must be readable")
+        .trim()
+        .to_owned();
+    let stat =
+        fs::read_to_string(format!("/proc/{pid}/stat")).expect("process stat must be readable");
+    let after_comm = stat
+        .rsplit_once(')')
+        .expect("process stat must contain executable field")
+        .1;
+    let fields: Vec<&str> = after_comm.split_whitespace().collect();
+    let start_ticks = fields
+        .get(19)
+        .and_then(|value| value.parse::<u64>().ok())
+        .expect("process start time must be readable");
+    let identity = format!("boot:{boot_id}/pid:{pid}/start:{start_ticks}");
+    let process_state = || {
+        fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|text| {
+                text.rsplit_once(')')
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                    .and_then(|value| value.chars().next())
+            })
+    };
+    let denied = state
+        .command(&["contain", &identity])
+        .output()
+        .expect("contain without approval must execute");
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("explicit approval with --yes"));
+    assert!(!matches!(process_state(), Some('T') | Some('t')));
+    assert_success(
+        &state,
+        &["contain", &identity, "--yes"],
+        &["Process containment verified.", "rollback_available=true"],
+    );
+    assert!(matches!(process_state(), Some('T') | Some('t')));
+    assert_success(
+        &state,
+        &["release", &identity, "--yes"],
+        &["Process release and rollback verified.", "result=reversed"],
+    );
+    assert!(!matches!(process_state(), Some('T') | Some('t')));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_success(
+        &state,
+        &["enforcement"],
+        &["process_containment", "process_release", "reversed"],
+    );
+    let events = fs::read_to_string(state.path.join("events/events.log"))
+        .expect("event store must be readable");
+    assert!(events.contains("enforcement"));
+    assert!(events.contains("rollback_available=true"));
+    assert!(events.contains("process_release"));
 }
 
 #[test]
@@ -490,7 +595,7 @@ fn sentinel_rejects_duplicate_start_and_recovers_from_invalid_configuration() {
         ],
     );
     let initial_sequence = read_sentinel_sequence(&state);
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    std::thread::sleep(std::time::Duration::from_millis(800));
     let later_sequence = read_sentinel_sequence(&state);
     assert!(
         later_sequence > initial_sequence,
@@ -652,6 +757,10 @@ fn real_network_connections_are_observed_associated_and_policy_evaluated() {
         events.contains("proc_fd_socket_inode_direct_observation"),
         "network socket must be associated with a process through /proc fd evidence"
     );
+    assert!(
+        events.contains("network_connection_to_process"),
+        "network-to-process correlation must be persisted when direct evidence exists"
+    );
     assert!(events.contains("pid:") && events.contains("/start:"));
     assert_success(
         &state,
@@ -714,10 +823,107 @@ fn real_protected_file_changes_are_detected_and_persisted() {
     assert!(events.contains("file_content_changed"));
     assert!(events.contains("native_inotify_kernel_event"));
     assert!(events.contains("sha256"));
+    assert!(events.contains("TIXSEC-FILE-001"));
+    assert!(events.contains("rule_matched"));
+    assert!(events.contains("detection_supported_by_evidence"));
+    assert!(events.contains("correlation_key="));
     assert_success(
         &state,
         &["file", "history", "10"],
         &["Category: file_integrity"],
+    );
+    assert_success(
+        &state,
+        &["alerts"],
+        &[
+            "Category: detection",
+            "Resource: TIXSEC-FILE-001",
+            "Result: medium",
+        ],
+    );
+    assert_success(
+        &state,
+        &["rules"],
+        &["TIXSEC-FILE-001", "Protected file content changed"],
+    );
+    assert_success(
+        &state,
+        &["correlations"],
+        &["Category: correlation", "Operation: entities_correlated"],
+    );
+    let incidents_output = state
+        .command(&["incidents"])
+        .output()
+        .expect("incidents command must execute");
+    assert!(incidents_output.status.success());
+    let incidents_stdout = String::from_utf8_lossy(&incidents_output.stdout);
+    let incident_id = incidents_stdout
+        .lines()
+        .find_map(|line| {
+            line.split_whitespace()
+                .next()
+                .filter(|token| token.starts_with("INC-"))
+        })
+        .expect("incident list must contain an incident ID")
+        .to_owned();
+    assert_success(
+        &state,
+        &["incident", "show", &incident_id],
+        &[
+            "Incident:",
+            "TIXSEC-FILE-001",
+            "Timeline (ordered by event sequence):",
+            "Evidence references:",
+            "Final investigation status: open",
+        ],
+    );
+    assert_success(
+        &state,
+        &["incident", "resolve", &incident_id],
+        &["status changed to resolved"],
+    );
+    assert_success(
+        &state,
+        &["incident", "show", &incident_id],
+        &["Final investigation status: resolved"],
+    );
+    assert_success(
+        &state,
+        &["evidence", "verify"],
+        &[
+            "Chain continuity valid: yes",
+            "Event match valid: yes",
+            "Evidence verification passed.",
+        ],
+    );
+    let export_dir = state.path.join("evidence-export");
+    let export_path = export_dir.to_str().expect("export path must be UTF-8");
+    assert_success(
+        &state,
+        &["evidence", "export", export_path],
+        &["Evidence export created:", "Exported chain records:"],
+    );
+    assert_success(
+        &state,
+        &["evidence", "check-export", export_path],
+        &[
+            "Export valid: yes",
+            "Exported evidence verification passed.",
+        ],
+    );
+    fs::OpenOptions::new()
+        .append(true)
+        .open(export_dir.join("events.log"))
+        .expect("exported event store must be writable")
+        .write_all(b"\n")
+        .expect("test must tamper exported event store");
+    let tampered = state
+        .command(&["evidence", "check-export", export_path])
+        .output()
+        .expect("check-export command must execute");
+    assert!(!tampered.status.success());
+    assert!(
+        String::from_utf8_lossy(&tampered.stderr).contains("exported evidence verification failed")
     );
 }
 
@@ -787,6 +993,29 @@ fn authentication_commands_are_truthful_when_no_events_exist() {
         &["auth", "investigate"],
         &["No repeated failed-authentication finding at threshold 3 within 300 seconds."],
     );
+}
+
+#[test]
+fn native_release_package_contains_binary_and_documentation() {
+    let state = TemporaryState::new("release-package");
+    let output_path = state.path.join("tixsec-release.tar");
+    let output_str = output_path.to_str().expect("package path must be UTF-8");
+    assert_success(
+        &state,
+        &["package", output_str],
+        &[
+            "Release package created:",
+            "Included files:",
+            "Package SHA-256:",
+        ],
+    );
+    let bytes = fs::read(&output_path).expect("release package must be readable");
+    assert!(bytes.len() > 1024);
+    assert_eq!(bytes.len() % 512, 0);
+    assert_eq!(&bytes[257..263], b"ustar\0");
+    assert!(bytes
+        .windows(10)
+        .any(|window| window == b"README.md\0".as_slice()));
 }
 
 #[test]

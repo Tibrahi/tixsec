@@ -1,10 +1,17 @@
 use crate::core::auth::investigate_failed_authentication;
 use crate::core::config::Config;
+use crate::core::detection::RuleSet;
+use crate::core::enforcement::{EnforcementManager, EnforcementPolicy};
 use crate::core::error::{Error, Result};
 use crate::core::events::{render_event_summary, EventStore};
+use crate::core::evidence::{EvidenceChain, EvidenceExporter};
+use crate::core::incident::{
+    reconstruct_incident, render_incident_report, IncidentStatus, IncidentStore,
+};
 use crate::core::lifecycle::{Application, ProtectionState};
 use crate::core::network_policy::NetworkPolicy;
 use crate::core::profile::{AdministratorProfile, MachineProfile, PRODUCT_NAME, PRODUCT_VERSION};
+use crate::core::release::{create_package, default_package_path};
 use crate::core::sentinel::{SentinelEngine, SentinelSupervisor};
 use crate::core::service::ServiceManager;
 use crate::core::storage::current_effective_uid;
@@ -21,14 +28,37 @@ Everyday use:
   tixsec stop               Stop protection engine safely
   tixsec uninstall          Stop engine and remove local TIXSEC data
   tixsec status             Short status
+  tixsec collectors         Collector health
+  tixsec gaps               Monitoring gaps
+  tixsec doctor             Full local diagnostics
+  tixsec selftest           Run non-destructive internal security self-tests
+  tixsec maintenance        Storage and maintenance view
+  tixsec gui                Open native graphical dashboard
   tixsec dashboard          Clean terminal dashboard view
   tixsec activity           Recent security activity
+  tixsec alerts             Recent detections/alerts
+  tixsec contain <identity> --yes
+  tixsec release <identity> --yes
+  tixsec enforcement        List enforcement audit history
+  tixsec evidence verify    Verify SHA-256 evidence chain
+  tixsec evidence export <dir>
+  tixsec evidence check-export <dir>
+  tixsec incidents          List reconstructed incidents
+  tixsec incident show <id> Show incident report
+  tixsec incident investigate <id>
+  tixsec incident resolve <id>
+  tixsec incident close <id>
+  tixsec correlations       Show evidence-backed relationships
+  tixsec rules              Show deterministic detection rules
+  tixsec rules validate     Validate detection rules
   tixsec check              Health and evidence check
   tixsec menu               Interactive menu
 
 System startup:
   sudo tixsec enable        Install native systemd service
+  sudo tixsec upgrade       Safely upgrade the native service binary
   sudo tixsec disable       Remove native systemd service
+  tixsec package [file.tar] Create a native release archive
 
 Advanced commands:
   tixsec details            Full technical status
@@ -50,8 +80,8 @@ Advanced commands:
   tixsec service uninstall
 
 Notes:
-  The graphical desktop is not implemented yet. `dashboard` is a clean terminal
-  view. Protection remains DEGRADED until all required security phases are done.";
+  `gui` opens the native graphical dashboard. `dashboard` is the terminal view.
+  Protection remains DEGRADED until all required security phases are done.";
 
 pub fn run(arguments: &[String]) -> Result<u8> {
     if arguments.len() > 3 {
@@ -65,6 +95,10 @@ pub fn run(arguments: &[String]) -> Result<u8> {
         }
         "version" | "--version" if arguments.len() == 1 => {
             println!("{PRODUCT_NAME} {PRODUCT_VERSION}");
+            0
+        }
+        "gui" | "desktop" if arguments.len() == 1 => {
+            crate::gui::run()?;
             0
         }
         "setup" if arguments.len() == 1 => {
@@ -96,6 +130,178 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             print_activity(20)?;
             0
         }
+        "alerts" if arguments.len() == 1 => {
+            print_alerts(20)?;
+            0
+        }
+        "alerts" if arguments.len() == 2 => {
+            let count = arguments[1]
+                .parse::<usize>()
+                .map_err(|_| Error::invalid_argument("alert count must be a positive integer"))?;
+            if count == 0 || count > 1000 {
+                return Err(Error::invalid_argument(
+                    "alert count must be between 1 and 1000",
+                ));
+            }
+            print_alerts(count)?;
+            0
+        }
+        "evidence"
+            if arguments.len() == 2 && (arguments[1] == "status" || arguments[1] == "verify") =>
+        {
+            let verify = arguments[1] == "verify";
+            print_evidence_verification(verify)?;
+            0
+        }
+        "evidence" if arguments.len() == 3 && arguments[1] == "export" => {
+            export_evidence(arguments[2].as_str())?;
+            0
+        }
+        "evidence" if arguments.len() == 3 && arguments[1] == "check-export" => {
+            verify_evidence_export(arguments[2].as_str())?;
+            0
+        }
+        "contain" if arguments.len() == 3 && arguments[2] == "--yes" => {
+            contain_process(arguments[1].as_str())?;
+            0
+        }
+        "release" if arguments.len() == 3 && arguments[2] == "--yes" => {
+            release_process(arguments[1].as_str())?;
+            0
+        }
+        "enforcement" if arguments.len() == 1 => {
+            print_enforcement_history()?;
+            0
+        }
+        "enforcement" if arguments.len() == 2 && arguments[1] == "policy" => {
+            let application = Application::new()?;
+            let manager = EnforcementManager::new(&application.paths().root);
+            print!("{}", manager.policy()?.render());
+            0
+        }
+        "incidents" if arguments.len() == 1 => {
+            print_incidents()?;
+            0
+        }
+        "incident" if arguments.len() == 3 && arguments[1] == "show" => {
+            print_incident(arguments[2].as_str())?;
+            0
+        }
+        "incident"
+            if arguments.len() == 3
+                && matches!(
+                    arguments[1].as_str(),
+                    "investigate" | "contain" | "resolve" | "close" | "reopen"
+                ) =>
+        {
+            let status = match arguments[1].as_str() {
+                "investigate" => IncidentStatus::Investigating,
+                "contain" => IncidentStatus::Contained,
+                "resolve" => IncidentStatus::Resolved,
+                "close" => IncidentStatus::Closed,
+                "reopen" => IncidentStatus::Open,
+                _ => unreachable!(),
+            };
+            update_incident(arguments[2].as_str(), status)?;
+            0
+        }
+        "collectors" if arguments.len() == 1 => {
+            print_collectors_command()?;
+            0
+        }
+        "gaps" if arguments.len() == 1 => {
+            print_gaps_command()?;
+            0
+        }
+        "doctor" if arguments.len() == 1 => {
+            run_diagnostics()?;
+            0
+        }
+        "selftest" if arguments.len() == 1 => {
+            run_selftest()?;
+            0
+        }
+        "contain" if arguments.len() == 2 => {
+            return Err(Error::permission(
+                "process containment requires explicit approval with --yes",
+            ));
+        }
+        "release" if arguments.len() == 2 => {
+            return Err(Error::permission(
+                "process release requires explicit approval with --yes",
+            ));
+        }
+        "maintenance" if arguments.len() == 1 => {
+            print_maintenance()?;
+            0
+        }
+        "events" if arguments.len() == 1 => {
+            print_event_tail(20)?;
+            0
+        }
+        "rules" if arguments.len() == 2 && arguments[1] == "validate" => {
+            let application = Application::new()?;
+            RuleSet::load(&application.paths().rules)?;
+            println!("Detection rules are valid.");
+            0
+        }
+        "policy" if arguments.len() == 1 => {
+            let application = Application::new()?;
+            let policy = NetworkPolicy::load(&application.paths().network_policy)?;
+            print!("{}", policy.render());
+            0
+        }
+        "policy" if arguments.len() == 2 && arguments[1] == "validate" => {
+            let application = Application::new()?;
+            NetworkPolicy::load(&application.paths().network_policy)?;
+            println!("Network policy is valid.");
+            println!("Enforcement: no (observation-only).");
+            0
+        }
+        "correlations" | "relations" if arguments.len() == 1 => {
+            print_correlations(20)?;
+            0
+        }
+        "correlations" | "relations" if arguments.len() == 2 => {
+            let count = arguments[1].parse::<usize>().map_err(|_| {
+                Error::invalid_argument("correlation count must be a positive integer")
+            })?;
+            if count == 0 || count > 1000 {
+                return Err(Error::invalid_argument(
+                    "correlation count must be between 1 and 1000",
+                ));
+            }
+            print_correlations(count)?;
+            0
+        }
+        "rules" if arguments.len() == 1 => {
+            let application = Application::new()?;
+            let rules = RuleSet::load(&application.paths().rules)?;
+            print!("{}", rules.render());
+            0
+        }
+        "detect" if arguments.len() == 2 && arguments[1] == "rules" => {
+            let application = Application::new()?;
+            let rules = RuleSet::load(&application.paths().rules)?;
+            print!("{}", rules.render());
+            0
+        }
+        "detect" if (arguments.len() == 2 || arguments.len() == 3) && arguments[1] == "alerts" => {
+            let count = if arguments.len() == 3 {
+                arguments[2].parse::<usize>().map_err(|_| {
+                    Error::invalid_argument("alert count must be a positive integer")
+                })?
+            } else {
+                20
+            };
+            if count == 0 || count > 1000 {
+                return Err(Error::invalid_argument(
+                    "alert count must be between 1 and 1000",
+                ));
+            }
+            print_alerts(count)?;
+            0
+        }
         "check" | "health" if arguments.len() == 1 => {
             print_dashboard()?;
             print_event_store_status()?;
@@ -108,6 +314,25 @@ pub fn run(arguments: &[String]) -> Result<u8> {
         }
         "details" if arguments.len() == 1 => {
             print_status(&mut Application::new()?)?;
+            0
+        }
+        "package" if arguments.len() == 1 || arguments.len() == 2 => {
+            let destination = if arguments.len() == 2 {
+                std::path::PathBuf::from(&arguments[1])
+            } else {
+                default_package_path()
+            };
+            let report = create_package(&destination)?;
+            println!("Release package created: {}", report.path.display());
+            println!("Package bytes: {}", report.bytes);
+            println!("Included files: {}", report.files.len());
+            println!("Package SHA-256: {}", report.sha256);
+            0
+        }
+        "upgrade" if arguments.len() == 1 => {
+            let report = ServiceManager::install(true)?;
+            print_service_install_report(&report);
+            println!("Configuration and local state were preserved.");
             0
         }
         "enable" if arguments.len() == 1 => {
@@ -479,8 +704,426 @@ fn print_dashboard() -> Result<()> {
             println!("  - {gap}");
         }
     }
-    println!("Graphical desktop: not implemented yet");
+    println!("Graphical dashboard: run 'tixsec gui'");
     println!("==============================");
+    Ok(())
+}
+
+fn contain_process(identity: &str) -> Result<()> {
+    let mut application = Application::new()?;
+    ensure_installed(&mut application)?;
+    let manager = EnforcementManager::new(&application.paths().root);
+    let event = manager.contain_process(identity, true)?;
+    println!("Process containment verified.");
+    println!("Action: {}", event.original);
+    println!("Rollback: tixsec release {identity} --yes");
+    Ok(())
+}
+
+fn release_process(identity: &str) -> Result<()> {
+    let mut application = Application::new()?;
+    ensure_installed(&mut application)?;
+    let manager = EnforcementManager::new(&application.paths().root);
+    let event = manager.release_process(identity, true)?;
+    println!("Process release and rollback verified.");
+    println!("Action: {}", event.original);
+    Ok(())
+}
+
+fn print_enforcement_history() -> Result<()> {
+    let application = Application::new()?;
+    let store = EventStore::open(&application.paths().events)?;
+    let records = store.read_all()?;
+    let enforcement = records
+        .into_iter()
+        .filter(|record| record.category == "enforcement")
+        .collect::<Vec<_>>();
+    if enforcement.is_empty() {
+        println!("No enforcement actions recorded.");
+        return Ok(());
+    }
+    println!("TIXSEC enforcement history:");
+    for record in enforcement {
+        println!(
+            "  #{} | {} | {} | {}",
+            record.sequence, record.operation, record.result, record.process
+        );
+        println!("    {}", record.original);
+    }
+    Ok(())
+}
+
+fn print_evidence_verification(require_valid: bool) -> Result<()> {
+    let application = Application::new()?;
+    let event_status = EventStore::verify_read_only(&application.paths().events)?;
+    if !event_status.valid {
+        return Err(Error::storage(format!(
+            "event store verification failed: {}",
+            event_status.issues.join("; ")
+        )));
+    }
+    let store = EventStore::open_read_only(&application.paths().events)?;
+    let records = store.read_all()?;
+    let chain = EvidenceChain::new(application.paths().evidence_chain.clone());
+    let report = chain.verify(&records)?;
+    println!("Evidence chain: {}", report.chain_path.display());
+    println!("Chain records: {}", report.chain_records);
+    println!("Event records: {}", report.event_records);
+    println!(
+        "Chain continuity valid: {}",
+        yes_no(report.chain_continuity_valid)
+    );
+    println!("Event match valid: {}", yes_no(report.event_match_valid));
+    println!("Evidence valid: {}", yes_no(report.valid()));
+    for issue in &report.issues {
+        println!("Evidence issue: {issue}");
+    }
+    if require_valid {
+        if !report.valid() {
+            return Err(Error::storage("evidence verification failed"));
+        }
+        println!("Evidence verification passed.");
+    }
+    Ok(())
+}
+
+fn export_evidence(destination: &str) -> Result<()> {
+    let application = Application::new()?;
+    let destination = std::path::Path::new(destination);
+    let report = EvidenceExporter::export(
+        destination,
+        &application.paths().events,
+        &application.paths().evidence_chain,
+    )?;
+    println!("Evidence export created: {}", report.destination.display());
+    println!("Exported events: {}", report.event_count);
+    println!("Exported chain records: {}", report.chain_count);
+    println!("Events SHA-256: {}", report.events_sha256);
+    println!("Chain SHA-256: {}", report.chain_sha256);
+    Ok(())
+}
+
+fn verify_evidence_export(destination: &str) -> Result<()> {
+    let destination = std::path::Path::new(destination);
+    let report = EvidenceExporter::verify_export(destination)?;
+    println!("Export chain records: {}", report.chain_records);
+    println!("Export event records: {}", report.event_records);
+    println!(
+        "Chain continuity valid: {}",
+        yes_no(report.chain_continuity_valid)
+    );
+    println!("Event match valid: {}", yes_no(report.event_match_valid));
+    println!("Export valid: {}", yes_no(report.valid()));
+    for issue in &report.issues {
+        println!("Export issue: {issue}");
+    }
+    if !report.valid() {
+        return Err(Error::storage("exported evidence verification failed"));
+    }
+    println!("Exported evidence verification passed.");
+    Ok(())
+}
+
+fn print_incidents() -> Result<()> {
+    let application = Application::new()?;
+    let store = IncidentStore::new(&application.paths().root);
+    let incidents = store.list()?;
+    if incidents.is_empty() {
+        println!("No incidents recorded.");
+        return Ok(());
+    }
+    println!("TIXSEC incidents:");
+    for incident in incidents {
+        println!(
+            "  {} | {} | {} | {}",
+            incident.incident_id,
+            incident.status.label(),
+            incident.severity,
+            incident.rule_id
+        );
+        println!("    {}", incident.summary);
+    }
+    Ok(())
+}
+
+fn print_incident(incident_id: &str) -> Result<()> {
+    let application = Application::new()?;
+    let incident_store = IncidentStore::new(&application.paths().root);
+    let incident = incident_store.load(incident_id)?;
+    let event_store = EventStore::open(&application.paths().events)?;
+    let records = event_store.read_all()?;
+    let reconstruction = reconstruct_incident(&incident, &records);
+    print!("{}", render_incident_report(&reconstruction));
+    Ok(())
+}
+
+fn update_incident(incident_id: &str, status: IncidentStatus) -> Result<()> {
+    let application = Application::new()?;
+    let incident_store = IncidentStore::new(&application.paths().root);
+    let incident = incident_store.set_status(incident_id, status, unix_now_terminal()?)?;
+    println!(
+        "Incident {} status changed to {}.",
+        incident.incident_id,
+        incident.status.label()
+    );
+    Ok(())
+}
+
+fn unix_now_terminal() -> Result<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .map_err(|_| Error::lifecycle("system clock is before the Unix epoch"))
+}
+
+fn run_selftest() -> Result<()> {
+    let results = crate::core::selftest::run_self_tests()?;
+    let mut failures = 0u32;
+    for result in &results {
+        println!(
+            "{}  {:<25} {} ms  {}",
+            if result.passed { "PASS" } else { "FAIL" },
+            result.name,
+            result.elapsed_ms,
+            result.detail
+        );
+        if !result.passed {
+            failures += 1;
+        }
+    }
+    println!(
+        "Self-tests: {} passed, {} failed",
+        results.len() as u32 - failures,
+        failures
+    );
+    if failures > 0 {
+        return Err(Error::lifecycle("TIXSEC self-tests reported failures"));
+    }
+    Ok(())
+}
+
+fn print_collectors_command() -> Result<()> {
+    let application = Application::new()?;
+    let sentinel = SentinelSupervisor::observe(application.paths())?;
+    print_collectors(&sentinel);
+    Ok(())
+}
+
+fn print_gaps_command() -> Result<()> {
+    let application = Application::new()?;
+    let sentinel = SentinelSupervisor::observe(application.paths())?;
+    if sentinel.monitoring_gaps.is_empty() {
+        println!("No monitoring gaps reported.");
+    } else {
+        println!("Monitoring gaps:");
+        for gap in sentinel.monitoring_gaps {
+            println!("  - {gap}");
+        }
+    }
+    Ok(())
+}
+
+fn run_diagnostics() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let application = Application::new()?;
+    let paths = application.paths();
+    let mut failures = 0u32;
+    let mut warnings = 0u32;
+
+    let state_ok = std::fs::metadata(&paths.root)
+        .map(|metadata| metadata.is_dir() && metadata.permissions().mode() & 0o777 == 0o700)
+        .unwrap_or(false);
+    report_check(
+        "state-directory",
+        state_ok,
+        "exists with mode 0700",
+        "missing or unsafe permissions",
+        &mut failures,
+    );
+    report_check(
+        "configuration",
+        Config::load(&paths.config).is_ok(),
+        "valid",
+        "invalid or missing",
+        &mut failures,
+    );
+    report_check(
+        "machine-profile",
+        MachineProfile::load(&paths.profile).is_ok(),
+        "valid",
+        "invalid or missing",
+        &mut failures,
+    );
+    report_check(
+        "detection-rules",
+        RuleSet::load(&paths.rules).is_ok(),
+        "valid",
+        "invalid or missing",
+        &mut failures,
+    );
+    report_check(
+        "network-policy",
+        NetworkPolicy::load(&paths.network_policy).is_ok(),
+        "valid",
+        "invalid or missing",
+        &mut failures,
+    );
+    report_check(
+        "enforcement-policy",
+        EnforcementPolicy::load(&paths.root.join("config/enforcement.conf")).is_ok(),
+        "valid",
+        "invalid or missing",
+        &mut failures,
+    );
+    let event_status = EventStore::verify_read_only(&paths.events);
+    report_check(
+        "event-store",
+        event_status
+            .as_ref()
+            .map(|status| status.valid)
+            .unwrap_or(false),
+        "valid",
+        "corrupt or missing",
+        &mut failures,
+    );
+    let chain_ok = EventStore::open_read_only(&paths.events)
+        .and_then(|store| store.read_all())
+        .and_then(|records| EvidenceChain::new(paths.evidence_chain.clone()).verify(&records))
+        .map(|report| report.valid())
+        .unwrap_or(false);
+    report_check(
+        "evidence-chain",
+        chain_ok,
+        "valid",
+        "invalid or missing",
+        &mut failures,
+    );
+    report_check(
+        "incidents",
+        IncidentStore::new(&paths.root).list().is_ok(),
+        "readable",
+        "unreadable incident records",
+        &mut failures,
+    );
+    let sentinel = SentinelSupervisor::observe(paths)?;
+    if sentinel.running {
+        println!("PASS  sentinel          running");
+    } else {
+        warnings += 1;
+        println!("WARN  sentinel          not running");
+    }
+    if sentinel.monitoring_gaps.is_empty() {
+        println!("PASS  monitoring-gaps   none reported");
+    } else {
+        warnings += 1;
+        println!(
+            "WARN  monitoring-gaps   {} reported",
+            sentinel.monitoring_gaps.len()
+        );
+    }
+    println!(
+        "Diagnostics: {} failure(s), {} warning(s)",
+        failures, warnings
+    );
+    if failures > 0 {
+        return Err(Error::lifecycle("diagnostics found local TIXSEC failures"));
+    }
+    Ok(())
+}
+
+fn report_check(name: &str, passed: bool, ok: &str, failed: &str, failures: &mut u32) {
+    if passed {
+        println!("PASS  {name:<17} {ok}");
+    } else {
+        *failures += 1;
+        println!("FAIL  {name:<17} {failed}");
+    }
+}
+
+fn print_maintenance() -> Result<()> {
+    let application = Application::new()?;
+    let paths = application.paths();
+    let bytes = directory_size(&paths.root);
+    let event_count = EventStore::verify_read_only(&paths.events)
+        .map(|status| status.record_count)
+        .unwrap_or(0);
+    let incident_count = IncidentStore::new(&paths.root)
+        .list()
+        .map(|items| items.len())
+        .unwrap_or(0);
+    let config = Config::load(&paths.config)?;
+    println!("State directory: {}", paths.root.display());
+    println!("Local storage used: {} bytes", bytes);
+    println!("Event records: {event_count}");
+    println!("Incident records: {incident_count}");
+    println!(
+        "Evidence retention setting: {} days",
+        config.evidence_retention_days
+    );
+    println!("Protected paths: {}", config.protected_paths.len());
+    println!("Maintenance commands:");
+    println!("  tixsec doctor");
+    println!("  tixsec evidence verify");
+    println!("  tixsec evidence export <directory>");
+    println!("  tixsec uninstall");
+    Ok(())
+}
+
+fn directory_size(path: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.is_dir() {
+            total = total.saturating_add(directory_size(&entry.path()));
+        } else {
+            total = total.saturating_add(metadata.len());
+        }
+    }
+    total
+}
+
+fn print_correlations(count: usize) -> Result<()> {
+    let application = Application::new()?;
+    let store = EventStore::open(&application.paths().events)?;
+    let records = store.read_all()?;
+    let correlations = records
+        .into_iter()
+        .filter(|record| record.category == "correlation")
+        .collect::<Vec<_>>();
+    if correlations.is_empty() {
+        println!("No evidence-backed correlations recorded.");
+        return Ok(());
+    }
+    println!("TIXSEC correlations:");
+    for record in correlations.iter().rev().take(count).rev() {
+        print!("{}", render_event_summary(record));
+        println!("  Details: {}", record.original);
+    }
+    Ok(())
+}
+
+fn print_alerts(count: usize) -> Result<()> {
+    let application = Application::new()?;
+    let store = EventStore::open(&application.paths().events)?;
+    let records = store.read_all()?;
+    let detections = records
+        .into_iter()
+        .filter(|record| record.category == "detection")
+        .collect::<Vec<_>>();
+    if detections.is_empty() {
+        println!("No detections recorded.");
+        return Ok(());
+    }
+    println!("TIXSEC detections:");
+    for record in detections.iter().rev().take(count).rev() {
+        print!("{}", render_event_summary(record));
+        println!("  Details: {}", record.original);
+    }
     Ok(())
 }
 

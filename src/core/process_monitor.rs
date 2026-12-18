@@ -295,7 +295,7 @@ fn parent_relationship_event(
         now,
         sequence,
         format!(
-            "child_instance={} parent_pid={} parent_instance={} note=parent PID is observed directly; parent instance match depends on simultaneous snapshot visibility",
+            "child_instance={}; parent_pid={}; parent_instance={}; note=parent PID is observed directly and parent instance match depends on simultaneous snapshot visibility",
             instance.identity,
             observation.ppid,
             instance.parent_identity.clone().unwrap_or_else(|| "unavailable".to_owned())
