@@ -40,6 +40,7 @@ pub fn category_label(category: &str) -> String {
         "enforcement" => "Protection action".to_owned(),
         "collector_health" => "Monitoring health".to_owned(),
         "incident" => "Security incident".to_owned(),
+        "device" => "Device protection".to_owned(),
         other => humanize_identifier(other),
     }
 }
@@ -68,6 +69,26 @@ pub fn operation_label(operation: &str) -> String {
         "process_containment" => "Process paused".to_owned(),
         "process_release" => "Process resumed".to_owned(),
         "collector_health_observed" => "Monitoring check recorded".to_owned(),
+        "file_permission_changed" => "File permissions changed".to_owned(),
+        "new_executable_observed" => "New executable appeared".to_owned(),
+        "malicious_file_indicator" => "Malicious file indicator".to_owned(),
+        "backup_integrity_failed" => "Backup check failed".to_owned(),
+        "changing_usernames_observed" => "Changing usernames pattern".to_owned(),
+        "privilege_configuration_changed" => "Privilege settings changed".to_owned(),
+        "privilege_transition_observed" => "Privilege transition".to_owned(),
+        "memory_pressure_threshold" => "Memory pressure".to_owned(),
+        "process_count_anomaly" => "Process count anomaly".to_owned(),
+        "startup_integrity_changed" => "Startup entry changed".to_owned(),
+        "removable_media_detected" => "Removable media detected".to_owned(),
+        "device_mount_changed" => "Device mount changed".to_owned(),
+        "port_scan_pattern" => "Possible port scan".to_owned(),
+        "beaconing_pattern" => "Possible beaconing".to_owned(),
+        "traffic_volume_anomaly" => "Traffic volume anomaly".to_owned(),
+        "new_network_device" => "New network device".to_owned(),
+        "network_device_changed" => "Network device changed".to_owned(),
+        "network_configuration_changed" => "Network configuration changed".to_owned(),
+        "network_block_applied" => "Network block applied".to_owned(),
+        "network_block_removed" => "Network block removed".to_owned(),
         other => humanize_identifier(other),
     }
 }
@@ -172,8 +193,28 @@ pub fn source_label(source: &str) -> String {
 pub fn rule_label(rule_id: &str) -> String {
     match rule_id {
         "TIXSEC-AUTH-001" => "Repeated failed sign-in attempts".to_owned(),
+        "TIXSEC-AUTH-002" => "Changing usernames sign-in pattern".to_owned(),
         "TIXSEC-FILE-001" => "Protected file changed".to_owned(),
+        "TIXSEC-FILE-002" => "Protected file permissions changed".to_owned(),
+        "TIXSEC-FILE-003" => "New executable in protected location".to_owned(),
+        "TIXSEC-FILE-004" => "Protected file deleted".to_owned(),
+        "TIXSEC-FILE-005" => "Malicious file indicator".to_owned(),
+        "TIXSEC-FILE-006" => "Backup integrity check failed".to_owned(),
+        "TIXSEC-PRIV-001" => "Privilege configuration changed".to_owned(),
+        "TIXSEC-PRIV-002" => "Privilege transition observed".to_owned(),
+        "TIXSEC-SYS-001" => "Memory pressure threshold".to_owned(),
+        "TIXSEC-SYS-002" => "Process count anomaly".to_owned(),
+        "TIXSEC-START-001" => "Startup integrity changed".to_owned(),
+        "TIXSEC-DEV-001" => "Removable media detected".to_owned(),
+        "TIXSEC-DEV-002" => "Device mount changed".to_owned(),
         "TIXSEC-NET-001" => "Network connection denied".to_owned(),
+        "TIXSEC-NET-002" => "Possible port scan".to_owned(),
+        "TIXSEC-NET-003" => "Possible beaconing connection".to_owned(),
+        "TIXSEC-NET-004" => "Network traffic volume anomaly".to_owned(),
+        "TIXSEC-NET-005" => "New network device".to_owned(),
+        "TIXSEC-NET-006" => "Network device address changed".to_owned(),
+        "TIXSEC-NET-007" => "Network configuration changed".to_owned(),
+        "TIXSEC-NET-008" => "Network block applied".to_owned(),
         "TIXSEC-PROC-001" => "Process identity changed".to_owned(),
         other => humanize_identifier(other),
     }
@@ -190,6 +231,42 @@ pub fn rule_reason(rule_id: &str) -> Option<&'static str> {
         "TIXSEC-NET-001" => {
             Some("A network connection matched a deny rule in the local network policy.")
         }
+        "TIXSEC-AUTH-002" => Some(
+            "Repeated failed sign-in attempts used different usernames from the same source within the time window.",
+        ),
+        "TIXSEC-FILE-002" => Some(
+            "A protected file's permissions or ownership changed relative to its approved baseline.",
+        ),
+        "TIXSEC-FILE-003" => Some("A new executable file appeared in a protected location."),
+        "TIXSEC-FILE-004" => Some("A protected file deletion was observed."),
+        "TIXSEC-FILE-005" => Some("A file matched a deterministic malicious-file indicator."),
+        "TIXSEC-FILE-006" => {
+            Some("A backup manifest verification found missing or modified files.")
+        }
+        "TIXSEC-PRIV-001" => Some("An account or privilege configuration file changed."),
+        "TIXSEC-PRIV-002" => Some("A running process changed privilege identity."),
+        "TIXSEC-SYS-001" => Some("System memory use crossed the warning threshold."),
+        "TIXSEC-SYS-002" => Some("The number of running processes crossed the threshold."),
+        "TIXSEC-START-001" => Some("A startup entry changed relative to its approved baseline."),
+        "TIXSEC-DEV-001" => Some("New removable media was detected."),
+        "TIXSEC-DEV-002" => Some("A mounted device changed."),
+        "TIXSEC-NET-002" => {
+            Some("One actor connected to many distinct remote endpoints in a short period.")
+        }
+        "TIXSEC-NET-003" => Some(
+            "Repeated connections to the same remote endpoint occurred at regular intervals.",
+        ),
+        "TIXSEC-NET-004" => {
+            Some("Network traffic rate crossed the deterministic volume threshold.")
+        }
+        "TIXSEC-NET-005" => {
+            Some("A new device appeared in the local network neighbor table.")
+        }
+        "TIXSEC-NET-006" => Some("A known network device changed its address."),
+        "TIXSEC-NET-007" => Some(
+            "Network interfaces, routes, or DNS configuration changed relative to the baseline.",
+        ),
+        "TIXSEC-NET-008" => Some("An approved network block was applied and verified."),
         "TIXSEC-PROC-001" => {
             Some("A process ID now belongs to a different running program.")
         }

@@ -244,6 +244,10 @@ impl CollectorSet {
         self.file.update_targets(targets);
     }
 
+    pub fn set_file_access_monitoring(&mut self, enabled: bool) {
+        self.file.set_monitor_access(enabled);
+    }
+
     pub fn update_authentication_logs(&mut self, paths: &[PathBuf]) {
         self.authentication.update_log_paths(paths.to_vec());
     }
@@ -422,13 +426,19 @@ fn parse_effective_uid(status: &str) -> Option<u32> {
 pub struct NetworkCollector {
     tcp_path: PathBuf,
     tcp6_path: PathBuf,
+    udp_path: PathBuf,
+    udp6_path: PathBuf,
 }
 
 impl NetworkCollector {
     pub fn new(tcp_path: PathBuf, tcp6_path: PathBuf) -> Self {
+        let udp_path = tcp_path.with_file_name("udp");
+        let udp6_path = tcp6_path.with_file_name("udp6");
         NetworkCollector {
             tcp_path,
             tcp6_path,
+            udp_path,
+            udp6_path,
         }
     }
 
@@ -442,7 +452,12 @@ impl NetworkCollector {
         let mut failed_sources = 0u64;
         let mut skipped = 0u64;
         let socket_processes = build_socket_process_map(processes);
-        for (path, protocol) in [(&self.tcp_path, "tcp"), (&self.tcp6_path, "tcp6")] {
+        for (path, protocol) in [
+            (&self.tcp_path, "tcp"),
+            (&self.tcp6_path, "tcp6"),
+            (&self.udp_path, "udp"),
+            (&self.udp6_path, "udp6"),
+        ] {
             match fs::read_to_string(path) {
                 Ok(text) => {
                     readable_sources += 1;
@@ -522,7 +537,13 @@ impl NetworkCollector {
             CollectorStatus {
                 id: "network".to_owned(),
                 state,
-                source: format!("{},{}", self.tcp_path.display(), self.tcp6_path.display()),
+                source: format!(
+                    "{},{},{},{}",
+                    self.tcp_path.display(),
+                    self.tcp6_path.display(),
+                    self.udp_path.display(),
+                    self.udp6_path.display()
+                ),
                 observations: observation_count,
                 last_success_unix: if readable_sources == 0 {
                     None
@@ -600,8 +621,9 @@ fn parse_network_line(line: &str, protocol: &str) -> Result<NetworkObservation> 
     if fields.len() < 10 {
         return Err(Error::lifecycle("network record has too few fields"));
     }
-    let (local_address, local_port) = parse_endpoint(fields[1], protocol == "tcp6")?;
-    let (remote_address, remote_port) = parse_endpoint(fields[2], protocol == "tcp6")?;
+    let ipv6 = protocol.ends_with('6');
+    let (local_address, local_port) = parse_endpoint(fields[1], ipv6)?;
+    let (remote_address, remote_port) = parse_endpoint(fields[2], ipv6)?;
     let state = network_state(fields[3]);
     let uid = fields[7].parse::<u32>().ok();
     let inode = fields[9].parse::<u64>().ok().filter(|value| *value > 0);

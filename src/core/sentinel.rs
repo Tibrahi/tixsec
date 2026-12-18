@@ -1,10 +1,32 @@
+use crate::core::attempts::{
+    detect_changing_usernames, load_attempts, record_attempt, AttemptRecord,
+};
+use crate::core::baselines::{
+    load_file_baselines, load_startup_baselines, verify_file_baselines,
+    verify_network_config_baseline, verify_startup_baseline,
+};
 use crate::core::config::Config;
 use crate::core::correlation::{CorrelationEngine, CorrelationFinding, CORRELATION_VERSION};
 use crate::core::detection::{DetectionFinding, RuleSet};
+use crate::core::device_monitor::{
+    capture_device_activity, privilege_config_changes, privilege_config_snapshot,
+    scan_privilege_transitions,
+};
 use crate::core::error::{Error, Result};
 use crate::core::events::{EventInput, EventStore};
 use crate::core::evidence::EvidenceChain;
+use crate::core::file_inspection::{
+    bad_hashes_path, initialize_bad_hashes, inspect_file, load_bad_hashes,
+};
 use crate::core::incident::IncidentStore;
+use crate::core::lifecycle_monitor::{
+    boot_id, boottime_seconds, monotonic_seconds, session_locked, suspend_gap_seconds,
+};
+use crate::core::logind::{LifecycleSignal, LogindMonitor};
+use crate::core::network_monitor::{
+    capture_neighbors, capture_network_counters, detect_beaconing, detect_port_scan,
+    detect_traffic_volume, traffic_volume_threshold, update_devices, NetworkCounters,
+};
 use crate::core::network_policy::{NetworkPolicy, NetworkPolicyDecision};
 use crate::core::observation::{
     AuthenticationObservation, CollectorSet, CollectorStatus, NetworkObservation, ObservationBatch,
@@ -15,7 +37,8 @@ use crate::core::storage::{
     current_effective_uid, read_optional_text, state_owner_uid, write_private_atomic, StatePaths,
 };
 use crate::core::subsystem::{SubsystemState, SubsystemStatus};
-use std::collections::HashSet;
+use crate::core::system_monitor::{capture_system, evaluate_system};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
@@ -225,6 +248,25 @@ pub struct SentinelEngine {
     known_correlations: HashSet<String>,
     chain_last_event_sequence: u64,
     chain_last_hash: String,
+    known_privilege_config: Option<BTreeMap<String, String>>,
+    known_privilege_transitions: HashSet<String>,
+    previous_system_findings: HashSet<String>,
+    startup_checked: bool,
+    previous_removable: Option<Vec<String>>,
+    previous_mounts: Option<Vec<String>>,
+    known_device_events: HashSet<String>,
+    network_beacon_history: BTreeMap<String, Vec<u64>>,
+    previous_network_counters: Option<NetworkCounters>,
+    previous_network_counters_unix: u64,
+    known_attempt_patterns: HashSet<String>,
+    known_malicious_paths: HashSet<String>,
+    known_executables: HashSet<String>,
+    known_baseline_mismatches: HashSet<String>,
+    last_monotonic: Option<u64>,
+    last_boottime: Option<u64>,
+    last_locked: Option<bool>,
+    last_boot_id: Option<String>,
+    logind: Option<LogindMonitor>,
 }
 
 impl SentinelEngine {
@@ -260,6 +302,25 @@ impl SentinelEngine {
             known_correlations: HashSet::new(),
             chain_last_event_sequence: 0,
             chain_last_hash: String::new(),
+            known_privilege_config: None,
+            known_privilege_transitions: HashSet::new(),
+            previous_system_findings: HashSet::new(),
+            startup_checked: false,
+            previous_removable: None,
+            previous_mounts: None,
+            known_device_events: HashSet::new(),
+            network_beacon_history: BTreeMap::new(),
+            previous_network_counters: None,
+            previous_network_counters_unix: 0,
+            known_attempt_patterns: HashSet::new(),
+            known_malicious_paths: HashSet::new(),
+            known_executables: HashSet::new(),
+            known_baseline_mismatches: HashSet::new(),
+            last_monotonic: monotonic_seconds(),
+            last_boottime: boottime_seconds(),
+            last_locked: session_locked(),
+            last_boot_id: boot_id(),
+            logind: LogindMonitor::connect().ok(),
         };
         if let Err(error) = Config::initialize(&engine.paths.config) {
             return engine.fail(format!("configuration initialization failed: {error}"));
@@ -275,6 +336,7 @@ impl SentinelEngine {
         ) {
             return engine.fail(format!("enforcement policy initialization failed: {error}"));
         }
+        let _ = initialize_bad_hashes(&bad_hashes_path(&engine.paths));
         engine.write_pid_record()?;
         engine.write_health()?;
 
@@ -320,14 +382,24 @@ impl SentinelEngine {
         engine
             .observation_engine
             .update_authentication_logs(&config.authentication_logs);
+        engine
+            .observation_engine
+            .set_file_access_monitoring(config.monitor_file_access);
         engine.observation_engine.set_authentication_offset_store(
             engine.paths.root.join("runtime/authentication.offsets"),
         );
         let initial_observations = engine.observation_engine.collect(unix_now()?);
         engine.monitoring_gaps = initial_observations.monitoring_gaps();
         engine.apply_process_event_source_gap();
+        engine.apply_logind_gap();
         if let Err(error) = engine.persist_observations(&initial_observations) {
             return engine.fail(format!("event persistence failed: {error}"));
+        }
+        if let Err(error) = engine.run_lifecycle_checks(unix_now()?) {
+            return engine.fail(format!("lifecycle check failed: {error}"));
+        }
+        if let Err(error) = engine.run_domain_checks(&initial_observations, unix_now()?) {
+            return engine.fail(format!("domain protection check failed: {error}"));
         }
         if let Err(error) = engine.run_detection() {
             return engine.fail(format!("detection evaluation failed: {error}"));
@@ -398,10 +470,15 @@ impl SentinelEngine {
             .update_file_targets(&config.protected_paths);
         self.observation_engine
             .update_authentication_logs(&config.authentication_logs);
+        self.observation_engine
+            .set_file_access_monitoring(config.monitor_file_access);
         let observations = self.observation_engine.collect(unix_now()?);
         self.monitoring_gaps = observations.monitoring_gaps();
         self.apply_process_event_source_gap();
+        self.apply_logind_gap();
         self.persist_observations(&observations)?;
+        self.run_lifecycle_checks(unix_now()?)?;
+        self.run_domain_checks(&observations, unix_now()?)?;
         self.run_detection()?;
         self.run_correlation()?;
         self.run_incidents()?;
@@ -526,6 +603,579 @@ impl SentinelEngine {
         Ok(())
     }
 
+    fn run_lifecycle_checks(&mut self, now: u64) -> Result<()> {
+        let mut signals = Vec::new();
+        if let Some(monitor) = self.logind.as_mut() {
+            signals = monitor.poll_signals();
+        }
+        let mut handled_suspend = false;
+        for signal in signals {
+            let (operation, detail) = match signal {
+                LifecycleSignal::SuspendPreparing => {
+                    handled_suspend = true;
+                    ("system_suspend", "logind PrepareForSleep(true)")
+                }
+                LifecycleSignal::Resumed => {
+                    handled_suspend = true;
+                    ("system_resume", "logind PrepareForSleep(false)")
+                }
+                LifecycleSignal::SessionLocked => ("session_locked", "logind session Lock signal"),
+                LifecycleSignal::SessionUnlocked => {
+                    ("session_unlocked", "logind session Unlock signal")
+                }
+            };
+            self.append_event(EventInput {
+                category: "device".to_owned(),
+                source: "tixsec:lifecycle".to_owned(),
+                observed_unix: now,
+                collected_unix: now,
+                quality: "native_logind_dbus_signal".to_owned(),
+                actor: "system".to_owned(),
+                process: "unavailable".to_owned(),
+                resource: "power".to_owned(),
+                operation: operation.to_owned(),
+                result: "recorded".to_owned(),
+                original: format!("signal={detail}"),
+            })?;
+            if matches!(signal, LifecycleSignal::SessionLocked) {
+                self.last_locked = Some(true);
+            } else if matches!(signal, LifecycleSignal::SessionUnlocked) {
+                self.last_locked = Some(false);
+            }
+        }
+        if handled_suspend {
+            self.last_monotonic = monotonic_seconds();
+            self.last_boottime = boottime_seconds();
+        }
+        let current_boot_id = boot_id();
+        if let (Some(previous), Some(current)) =
+            (self.last_boot_id.clone(), current_boot_id.clone())
+        {
+            if previous != current {
+                self.append_event(EventInput {
+                    category: "device".to_owned(),
+                    source: "tixsec:lifecycle".to_owned(),
+                    observed_unix: now,
+                    collected_unix: now,
+                    quality: "kernel_boot_id_change".to_owned(),
+                    actor: "system".to_owned(),
+                    process: "unavailable".to_owned(),
+                    resource: "boot".to_owned(),
+                    operation: "system_boot".to_owned(),
+                    result: "recorded".to_owned(),
+                    original: format!("previous_boot_id={previous}; boot_id={current}"),
+                })?;
+            }
+        }
+        if current_boot_id.is_some() {
+            self.last_boot_id = current_boot_id;
+        }
+        if let (
+            Some(previous_monotonic),
+            Some(previous_boottime),
+            Some(current_monotonic),
+            Some(current_boottime),
+        ) = (
+            self.last_monotonic,
+            self.last_boottime,
+            monotonic_seconds(),
+            boottime_seconds(),
+        ) {
+            let gap = suspend_gap_seconds(
+                previous_monotonic,
+                previous_boottime,
+                current_monotonic,
+                current_boottime,
+            );
+            if gap >= 5 {
+                self.append_event(EventInput {
+                    category: "device".to_owned(),
+                    source: "tixsec:lifecycle".to_owned(),
+                    observed_unix: now,
+                    collected_unix: now,
+                    quality: "clock_boottime_monotonic_gap".to_owned(),
+                    actor: "system".to_owned(),
+                    process: "unavailable".to_owned(),
+                    resource: "power".to_owned(),
+                    operation: "system_suspend".to_owned(),
+                    result: "recorded".to_owned(),
+                    original: format!("suspend_gap_seconds={gap}"),
+                })?;
+                self.append_event(EventInput {
+                    category: "device".to_owned(),
+                    source: "tixsec:lifecycle".to_owned(),
+                    observed_unix: now,
+                    collected_unix: now,
+                    quality: "clock_boottime_monotonic_gap".to_owned(),
+                    actor: "system".to_owned(),
+                    process: "unavailable".to_owned(),
+                    resource: "power".to_owned(),
+                    operation: "system_resume".to_owned(),
+                    result: "recorded".to_owned(),
+                    original: format!("resumed_after_seconds={gap}"),
+                })?;
+            }
+            self.last_monotonic = Some(current_monotonic);
+            self.last_boottime = Some(current_boottime);
+        }
+        if let Some(locked) = session_locked() {
+            if self.last_locked != Some(locked) {
+                let operation = if locked {
+                    "session_locked"
+                } else {
+                    "session_unlocked"
+                };
+                self.append_event(EventInput {
+                    category: "device".to_owned(),
+                    source: "tixsec:lifecycle".to_owned(),
+                    observed_unix: now,
+                    collected_unix: now,
+                    quality: "logind_session_state".to_owned(),
+                    actor: "session".to_owned(),
+                    process: "unavailable".to_owned(),
+                    resource: "session".to_owned(),
+                    operation: operation.to_owned(),
+                    result: "recorded".to_owned(),
+                    original: format!("locked={locked}"),
+                })?;
+                self.last_locked = Some(locked);
+            }
+        }
+        Ok(())
+    }
+
+    fn run_domain_checks(&mut self, observations: &ObservationBatch, now: u64) -> Result<()> {
+        // Authentication attempt history and changing-username pattern detection.
+        for observation in &observations.authentication {
+            let event_id = format!(
+                "auth:{}:{}:{}:{}",
+                observation.observed_unix,
+                observation.account,
+                observation.result,
+                observation
+                    .source_address
+                    .as_deref()
+                    .unwrap_or("unavailable")
+            );
+            let _ = record_attempt(
+                &self.paths,
+                AttemptRecord {
+                    observed_unix: observation.observed_unix,
+                    source: observation.service.clone(),
+                    actor: observation.account.clone(),
+                    source_address: observation
+                        .source_address
+                        .clone()
+                        .unwrap_or_else(|| "unavailable".to_owned()),
+                    result: observation.result.clone(),
+                    reason: if observation.service == "sshd" {
+                        "ssh_login_attempt".to_owned()
+                    } else {
+                        "utmp_login_record_observed".to_owned()
+                    },
+                    event_id,
+                },
+            );
+        }
+        let attempts = load_attempts(&self.paths).unwrap_or_default();
+        for pattern in detect_changing_usernames(&attempts, 3, 300) {
+            let key = format!(
+                "{}:{}:{}",
+                pattern.source_address, pattern.first_unix, pattern.last_unix
+            );
+            if !self.known_attempt_patterns.insert(key) {
+                continue;
+            }
+            let original = format!(
+                "source_address={}; source={}; usernames={}; attempts={}; window_seconds={}",
+                pattern.source_address,
+                pattern.source,
+                pattern.usernames.join(","),
+                pattern.count,
+                pattern.window_seconds
+            );
+            self.append_event(EventInput {
+                category: "authentication".to_owned(),
+                source: "tixsec:attempt-analysis".to_owned(),
+                observed_unix: now,
+                collected_unix: now,
+                quality: "deterministic_attempt_pattern".to_owned(),
+                actor: format!("source:{}", pattern.source_address),
+                process: "unavailable".to_owned(),
+                resource: pattern.source_address.clone(),
+                operation: "changing_usernames_observed".to_owned(),
+                result: "observed".to_owned(),
+                original,
+            })?;
+        }
+
+        // Privilege configuration and privilege transition monitoring.
+        let current_privilege = privilege_config_snapshot();
+        if let Some(previous) = self.known_privilege_config.clone() {
+            let changes = privilege_config_changes(&previous, &current_privilege);
+            if !changes.is_empty() {
+                let key = changes.join(";");
+                if self
+                    .known_privilege_transitions
+                    .insert(format!("privcfg:{key}"))
+                {
+                    self.append_event(EventInput {
+                        category: "device".to_owned(),
+                        source: "tixsec:device-monitor".to_owned(),
+                        observed_unix: now,
+                        collected_unix: now,
+                        quality: "native_privilege_config_snapshot".to_owned(),
+                        actor: "operator".to_owned(),
+                        process: "unavailable".to_owned(),
+                        resource: "privilege-config".to_owned(),
+                        operation: "privilege_configuration_changed".to_owned(),
+                        result: "observed".to_owned(),
+                        original: format!("changes={key}"),
+                    })?;
+                }
+            }
+        }
+        self.known_privilege_config = Some(current_privilege);
+        for transition in scan_privilege_transitions() {
+            if self
+                .known_privilege_transitions
+                .insert(format!("priv:{transition}"))
+            {
+                self.append_event(EventInput {
+                    category: "device".to_owned(),
+                    source: "tixsec:device-monitor".to_owned(),
+                    observed_unix: now,
+                    collected_unix: now,
+                    quality: "proc_uid_transition_scan".to_owned(),
+                    actor: "process".to_owned(),
+                    process: transition.clone(),
+                    resource: "privilege-transition".to_owned(),
+                    operation: "privilege_transition_observed".to_owned(),
+                    result: "observed".to_owned(),
+                    original: format!("transition={transition}"),
+                })?;
+            }
+        }
+
+        // Memory and process-count thresholds.
+        if let Ok(snapshot) = capture_system() {
+            let findings = evaluate_system(&snapshot, 90.0, 800);
+            let active = findings
+                .iter()
+                .map(|(operation, _)| operation.clone())
+                .collect::<HashSet<_>>();
+            for (operation, detail) in findings {
+                if !self.previous_system_findings.contains(&operation) {
+                    self.append_event(EventInput {
+                        category: "device".to_owned(),
+                        source: "tixsec:system-monitor".to_owned(),
+                        observed_unix: now,
+                        collected_unix: now,
+                        quality: "proc_system_snapshot".to_owned(),
+                        actor: "system".to_owned(),
+                        process: "unavailable".to_owned(),
+                        resource: "system-activity".to_owned(),
+                        operation,
+                        result: "observed".to_owned(),
+                        original: format!("detail={detail}"),
+                    })?;
+                }
+            }
+            self.previous_system_findings = active;
+        }
+
+        // Startup integrity verification (once per engine run).
+        if !self.startup_checked {
+            self.startup_checked = true;
+            if !load_startup_baselines(&self.paths)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                if let Ok(mismatches) = verify_startup_baseline(&self.paths) {
+                    if !mismatches.is_empty() {
+                        let paths = mismatches
+                            .iter()
+                            .take(8)
+                            .map(|item| format!("{}:{}", item.kind, item.path))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        self.append_event(EventInput {
+                            category: "device".to_owned(),
+                            source: "tixsec:startup-integrity".to_owned(),
+                            observed_unix: now,
+                            collected_unix: now,
+                            quality: "startup_baseline_verification".to_owned(),
+                            actor: "system".to_owned(),
+                            process: "unavailable".to_owned(),
+                            resource: "startup".to_owned(),
+                            operation: "startup_integrity_changed".to_owned(),
+                            result: "observed".to_owned(),
+                            original: format!("mismatches={}; details={paths}", mismatches.len()),
+                        })?;
+                    }
+                }
+            }
+        }
+
+        // Removable media and mount changes.
+        let device_activity = capture_device_activity();
+        if let Some(previous) = self.previous_removable.clone() {
+            for media in &device_activity.removable_media {
+                if !previous.contains(media)
+                    && self
+                        .known_device_events
+                        .insert(format!("removable:{media}"))
+                {
+                    self.append_event(EventInput {
+                        category: "device".to_owned(),
+                        source: "tixsec:device-monitor".to_owned(),
+                        observed_unix: now,
+                        collected_unix: now,
+                        quality: "sys_block_removable_scan".to_owned(),
+                        actor: "device".to_owned(),
+                        process: "unavailable".to_owned(),
+                        resource: media.clone(),
+                        operation: "removable_media_detected".to_owned(),
+                        result: "observed".to_owned(),
+                        original: format!("device={media}"),
+                    })?;
+                }
+            }
+        }
+        if let Some(previous) = self.previous_mounts.clone() {
+            let added = device_activity
+                .mounts
+                .iter()
+                .filter(|mount| !previous.contains(mount))
+                .cloned()
+                .collect::<Vec<_>>();
+            if !added.is_empty() {
+                let key = added.join(",");
+                if self.known_device_events.insert(format!("mount:{key}")) {
+                    self.append_event(EventInput {
+                        category: "device".to_owned(),
+                        source: "tixsec:device-monitor".to_owned(),
+                        observed_unix: now,
+                        collected_unix: now,
+                        quality: "proc_mounts_diff".to_owned(),
+                        actor: "device".to_owned(),
+                        process: "unavailable".to_owned(),
+                        resource: "mounts".to_owned(),
+                        operation: "device_mount_changed".to_owned(),
+                        result: "observed".to_owned(),
+                        original: format!("added={key}"),
+                    })?;
+                }
+            }
+        }
+        self.previous_removable = Some(device_activity.removable_media);
+        self.previous_mounts = Some(device_activity.mounts);
+
+        // Network configuration baseline verification.
+        if let Ok(Some((true, detail))) = verify_network_config_baseline(&self.paths) {
+            if self.known_device_events.insert(format!("netcfg:{detail}")) {
+                self.append_event(EventInput {
+                    category: "network_policy".to_owned(),
+                    source: "tixsec:network-monitor".to_owned(),
+                    observed_unix: now,
+                    collected_unix: now,
+                    quality: "network_config_baseline_diff".to_owned(),
+                    actor: "system".to_owned(),
+                    process: "unavailable".to_owned(),
+                    resource: "network-config".to_owned(),
+                    operation: "network_configuration_changed".to_owned(),
+                    result: "observed".to_owned(),
+                    original: format!("detail={detail}"),
+                })?;
+            }
+        }
+
+        // Passive network device discovery.
+        let neighbors = capture_neighbors();
+        if let Ok(events) = update_devices(&self.paths, &neighbors, now) {
+            for (operation, detail) in events {
+                if self
+                    .known_device_events
+                    .insert(format!("{operation}:{detail}"))
+                {
+                    self.append_event(EventInput {
+                        category: "network_policy".to_owned(),
+                        source: "tixsec:network-discovery".to_owned(),
+                        observed_unix: now,
+                        collected_unix: now,
+                        quality: "passive_neighbor_table".to_owned(),
+                        actor: "network".to_owned(),
+                        process: "unavailable".to_owned(),
+                        resource: "network-device".to_owned(),
+                        operation,
+                        result: "observed".to_owned(),
+                        original: format!("detail={detail}"),
+                    })?;
+                }
+            }
+        }
+
+        // Deterministic network anomalies: port scan, beaconing, traffic volume.
+        for (operation, detail) in detect_port_scan(&observations.network) {
+            if self
+                .known_device_events
+                .insert(format!("{operation}:{detail}"))
+            {
+                self.append_event(EventInput {
+                    category: "network_policy".to_owned(),
+                    source: "tixsec:network-monitor".to_owned(),
+                    observed_unix: now,
+                    collected_unix: now,
+                    quality: "deterministic_network_anomaly".to_owned(),
+                    actor: "network".to_owned(),
+                    process: "unavailable".to_owned(),
+                    resource: "network-anomaly".to_owned(),
+                    operation,
+                    result: "observed".to_owned(),
+                    original: format!("detail={detail}"),
+                })?;
+            }
+        }
+        for (operation, detail) in
+            detect_beaconing(&observations.network, &mut self.network_beacon_history, now)
+        {
+            self.append_event(EventInput {
+                category: "network_policy".to_owned(),
+                source: "tixsec:network-monitor".to_owned(),
+                observed_unix: now,
+                collected_unix: now,
+                quality: "deterministic_network_anomaly".to_owned(),
+                actor: "network".to_owned(),
+                process: "unavailable".to_owned(),
+                resource: "network-anomaly".to_owned(),
+                operation,
+                result: "observed".to_owned(),
+                original: format!("detail={detail}"),
+            })?;
+        }
+        let counters = capture_network_counters();
+        if let Some(previous) = self.previous_network_counters.clone() {
+            let elapsed = now.saturating_sub(self.previous_network_counters_unix);
+            if let Some(detail) =
+                detect_traffic_volume(&previous, &counters, elapsed, traffic_volume_threshold())
+            {
+                self.append_event(EventInput {
+                    category: "network_policy".to_owned(),
+                    source: "tixsec:network-monitor".to_owned(),
+                    observed_unix: now,
+                    collected_unix: now,
+                    quality: "deterministic_network_anomaly".to_owned(),
+                    actor: "network".to_owned(),
+                    process: "unavailable".to_owned(),
+                    resource: "network-traffic".to_owned(),
+                    operation: "traffic_volume_anomaly".to_owned(),
+                    result: "observed".to_owned(),
+                    original: format!("detail={detail}"),
+                })?;
+            }
+        }
+        self.previous_network_counters = Some(counters);
+        self.previous_network_counters_unix = now;
+
+        // Deterministic file inspection for created/changed protected files.
+        let bad_hashes = load_bad_hashes(&bad_hashes_path(&self.paths)).unwrap_or_default();
+        for event in &observations.file_events {
+            if event.category != "file_integrity" {
+                continue;
+            }
+            let path = std::path::Path::new(&event.resource);
+            if event.operation == "file_created_event_observed" {
+                if let Ok(metadata) = fs::metadata(path) {
+                    use std::os::unix::fs::PermissionsExt;
+                    if metadata.permissions().mode() & 0o111 != 0
+                        && self.known_executables.insert(event.resource.clone())
+                    {
+                        self.append_event(EventInput {
+                            category: "file_integrity".to_owned(),
+                            source: "tixsec:file-inspection".to_owned(),
+                            observed_unix: now,
+                            collected_unix: now,
+                            quality: "executable_permission_check".to_owned(),
+                            actor: "file".to_owned(),
+                            process: "unavailable".to_owned(),
+                            resource: event.resource.clone(),
+                            operation: "new_executable_observed".to_owned(),
+                            result: "observed".to_owned(),
+                            original: format!("path={}", event.resource),
+                        })?;
+                    }
+                }
+            }
+            if matches!(
+                event.operation.as_str(),
+                "file_created_event_observed"
+                    | "file_content_changed"
+                    | "file_change_event_observed"
+            ) {
+                if let Ok(inspection) = inspect_file(path, &bad_hashes) {
+                    if !inspection.indicators.is_empty() {
+                        let key =
+                            format!("{}:{}", inspection.path, inspection.indicators.join(","));
+                        if self.known_malicious_paths.insert(key) {
+                            self.append_event(EventInput {
+                                category: "file_integrity".to_owned(),
+                                source: "tixsec:file-inspection".to_owned(),
+                                observed_unix: now,
+                                collected_unix: now,
+                                quality: "deterministic_file_inspection".to_owned(),
+                                actor: "file".to_owned(),
+                                process: "unavailable".to_owned(),
+                                resource: inspection.path.clone(),
+                                operation: "malicious_file_indicator".to_owned(),
+                                result: "observed".to_owned(),
+                                original: format!(
+                                    "indicators={}; sha256={}; size={}",
+                                    inspection.indicators.join(","),
+                                    inspection.sha256,
+                                    inspection.size
+                                ),
+                            })?;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Approved file baseline verification (throttled to every 5th cycle).
+        if self.sequence % 5 == 0
+            && !load_file_baselines(&self.paths)
+                .unwrap_or_default()
+                .is_empty()
+        {
+            if let Ok(mismatches) = verify_file_baselines(&self.paths) {
+                for mismatch in mismatches {
+                    let operation = match mismatch.kind.as_str() {
+                        "permission_changed" | "owner_changed" => "file_permission_changed",
+                        "missing" => "file_delete_event_observed",
+                        _ => "file_baseline_content_mismatch",
+                    };
+                    let key = format!("{}:{}:{}", mismatch.kind, mismatch.path, mismatch.detail);
+                    if self.known_baseline_mismatches.insert(key) {
+                        self.append_event(EventInput {
+                            category: "file_integrity".to_owned(),
+                            source: "tixsec:baseline-verification".to_owned(),
+                            observed_unix: now,
+                            collected_unix: now,
+                            quality: "approved_baseline_comparison".to_owned(),
+                            actor: "file".to_owned(),
+                            process: "unavailable".to_owned(),
+                            resource: mismatch.path.clone(),
+                            operation: operation.to_owned(),
+                            result: "observed".to_owned(),
+                            original: format!("kind={}; detail={}", mismatch.kind, mismatch.detail),
+                        })?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn run_detection(&mut self) -> Result<()> {
         let records = match self.event_store.as_ref() {
             Some(store) => store.read_recent(RECENT_EVENT_WINDOW_BYTES)?,
@@ -573,6 +1223,15 @@ impl SentinelEngine {
             "process event-source probe: kernel_connector_supported={} socket_available={}; {}",
             probe.kernel_connector_supported, probe.socket_available, probe.detail
         ));
+    }
+
+    fn apply_logind_gap(&mut self) {
+        if self.logind.is_none() {
+            self.monitoring_gaps.push(
+                "logind D-Bus lifecycle signals are unavailable; suspend, resume, and session lock events use clock-gap and session-file polling"
+                    .to_owned(),
+            );
+        }
     }
 
     fn persist_observations(&mut self, batch: &ObservationBatch) -> Result<()> {

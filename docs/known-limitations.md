@@ -9,3 +9,18 @@
 - A local evidence chain cannot resist unrestricted root compromise.
 - Root service installation and reboot validation remain pending in the current non-root development session.
 - Protection remains `DEGRADED`.
+
+## Updated limitations after the responsive and domain-hardening pass
+
+- The native GUI targets X11/XWayland. Wayland-native rendering is still not implemented.
+- Windows and macOS implementations are still not present. The platform abstraction layer is not yet built.
+- Protection still reports `DEGRADED`, not `ACTIVE`, because privileged service installation/reboot validation, operator re-authentication, and cross-platform support remain incomplete.
+- Native operator authentication (PAM, `LogonUserW`, macOS Authorization Services) is not wired yet; sensitive actions still rely on explicit `--yes` approval and policy checks.
+- OS suspend/resume is detected from `CLOCK_BOOTTIME` vs `CLOCK_MONOTONIC` gaps and session lock state from readable `/run/systemd/sessions` files. Direct logind D-Bus signal subscription is not implemented yet.
+- Passive network device discovery only sees devices in the local ARP/neighbor cache; no active probing is performed.
+- Network blocking uses a native netlink blackhole route (`RTN_BLACKHOLE`), which requires root/CAP_NET_ADMIN and blocks traffic to that remote address but is not a stateful firewall for spoofed inbound traffic to listening services. It could not be live-tested in the sandboxed session.
+- Memory pressure (90%) and process count (800) thresholds are fixed defaults in this pass.
+- Startup baselines are capped at 400 entries and hash readable files up to 256 MB; unreadable `/boot` files are skipped and reported as gaps.
+- File access monitoring is opt-in (`monitor_file_access = false` by default) to keep resource use and privacy minimal.
+- Retention compaction archives pruned event lines under `events/archive/` and writes a retention header; the evidence chain retains the full history, and verification matches retained events from the retention start sequence.
+- The deterministic evaluation suite measures only its own synthetic scenarios; it is a measurement basis, not a guarantee of 95% protection.

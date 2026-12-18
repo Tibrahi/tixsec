@@ -1,5 +1,6 @@
 mod core;
 mod gui;
+mod platform;
 mod terminal;
 
 use std::process::ExitCode;

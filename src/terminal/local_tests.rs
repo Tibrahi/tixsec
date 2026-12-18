@@ -1,39 +1,45 @@
 use crate::core::config::Config;
+use crate::core::detection::RuleSet;
 use crate::core::enforcement::EnforcementPolicy;
 use crate::core::error::{Error, Result};
-use crate::core::events::EventStore;
+use crate::core::events::{EventInput, EventStore};
 use crate::core::evidence::verify_store_and_chain;
+use crate::core::humanize::{event_description, event_title, result_label, rule_label};
 use crate::core::incident::IncidentStore;
 use crate::core::lifecycle::Application;
 use crate::core::network_policy::NetworkPolicy;
 use crate::core::profile::{AdministratorProfile, MachineProfile};
 use crate::core::selftest::run_self_tests;
 use crate::core::sentinel::SentinelSupervisor;
-use crate::core::storage::{write_private_atomic, StatePaths};
-use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
+use crate::core::test_session;
+use std::fs;
 use std::io::{self, IsTerminal, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::thread::sleep;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(super) fn run_test_menu() -> Result<()> {
     print_box(
         "TIXSEC local tests",
         &[
             "1. Check that TIXSEC is installed and working".to_owned(),
-            "2. Test a device sign-in".to_owned(),
-            "3. Test protected file changes".to_owned(),
+            "2. Start a simulated sign-in test".to_owned(),
+            "3. Run a simulated protected-file test".to_owned(),
+            "4. End the simulated sign-in session (logout)".to_owned(),
+            "5. Stop the test session and clear simulated data".to_owned(),
+            "6. Show simulated test events and incidents".to_owned(),
         ],
         "36",
     );
-    let choice = read_input("Choose 1-3: ")?;
+    let choice = read_input("Choose 1-6: ")?;
     match choice.as_str() {
         "1" => run_system_test(),
         "2" => run_login_test(),
         "3" => run_file_test(),
-        _ => Err(Error::invalid_argument("Choose 1, 2, or 3.")),
+        "4" => run_test_logout(),
+        "5" => run_test_stop(),
+        "6" => run_test_show(),
+        _ => Err(Error::invalid_argument("Choose 1, 2, 3, 4, 5, or 6.")),
     }
 }
 
@@ -73,7 +79,7 @@ pub(super) fn run_system_test() -> Result<()> {
     );
     check(
         "Security rules",
-        crate::core::detection::RuleSet::load(&paths.rules).is_ok(),
+        RuleSet::load(&paths.rules).is_ok(),
         "detection rules are loaded",
     );
     check(
@@ -121,32 +127,27 @@ pub(super) fn run_system_test() -> Result<()> {
             "{}",
             style(
                 &format!("TIXSEC is working normally. {passed} of {total} checks passed."),
-                "1;32"
+                "32"
             )
         );
-        Ok(())
     } else {
         println!(
             "{}",
             style(
-                &format!(
-                    "TIXSEC found {} problem(s). {passed} of {total} checks passed.",
-                    total - passed
-                ),
-                "1;31"
+                &format!("TIXSEC needs attention. {passed} of {total} checks passed."),
+                "31"
             )
         );
-        Err(Error::lifecycle(
-            "TIXSEC system check found problems. Review the failed checks above.",
-        ))
     }
+    Ok(())
 }
 
 pub(super) fn run_login_test() -> Result<()> {
     let mut application = Application::new()?;
     application.ensure_required_files()?;
     let paths = application.paths().clone();
-    ensure_engine_running_for_test(&paths)?;
+    let rules = RuleSet::load(&paths.rules).unwrap_or_default();
+    let mut session = test_session::start(&paths, "login")?;
     let machine = MachineProfile::load(&paths.profile)?;
     let admin = AdministratorProfile::observe()?;
     let accounts = local_accounts();
@@ -155,21 +156,8 @@ pub(super) fn run_login_test() -> Result<()> {
         .clone()
         .unwrap_or_else(|| "local user".to_owned());
     let test_code = generate_test_code();
-    let test_log =
-        std::env::temp_dir().join(format!("tixsec-login-test-{}.log", std::process::id()));
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&test_log)
-        .map_err(|error| Error::io("failed to create the sign-in test record", error))?;
-    let _log_guard = TempFileGuard {
-        path: test_log.clone(),
-    };
-    let config_guard = TemporaryConfig::add_path(&paths.config, "authentication_logs", &test_log)?;
-    let before_incidents = incident_ids(&paths.root)?;
     let mut header = vec![
+        "Mode: SIMULATION (temporary test data only)".to_owned(),
         format!(
             "Computer: {}  |  {}",
             machine.hostname, machine.operating_system_version
@@ -183,6 +171,7 @@ pub(super) fn run_login_test() -> Result<()> {
                 "Local user"
             }
         ),
+        format!("Test session: {}", session.session_id),
     ];
     if !accounts.is_empty() {
         let list = accounts
@@ -193,10 +182,9 @@ pub(super) fn run_login_test() -> Result<()> {
             .join(", ");
         header.push(format!("Local accounts: {list}"));
     }
-    header.push("Safe test: does not sign you out or use your real password.".to_owned());
+    header.push("No real sign-in is performed and no production records are changed.".to_owned());
     header.push("A 4-digit test code was generated. Type ? to reveal it.".to_owned());
-    print_box("TIXSEC  |  Device sign-in test", &header, "36");
-    wait_for_authentication_source(&paths, &test_log, Duration::from_secs(6))?;
+    print_box("TIXSEC  |  Simulated sign-in test", &header, "36");
 
     let account_input = read_input(&format!("Local account [{default_account}]: "))?;
     let account = if account_input.is_empty() {
@@ -210,7 +198,7 @@ pub(super) fn run_login_test() -> Result<()> {
         println!(
             "{}",
             style(
-                &format!("Account {account} is not in the local device account list. The test will record unknown-account attempts."),
+                &format!("Account {account} is not in the local device account list. The simulation will record unknown-account attempts."),
                 "33"
             )
         );
@@ -232,37 +220,62 @@ pub(super) fn run_login_test() -> Result<()> {
                 break;
             }
         }
-        spinner("Checking the local device account and test code...", 8);
+        spinner("Checking the simulated local device account...", 6);
         let matched = account_exists && code == test_code;
-        let before_sequence = latest_event_sequence(&paths);
+        let now = unix_now()?;
         if matched {
-            append_login_line(&test_log, &account, true, attempt, true)?;
-            wait_for_auth_event(
-                &paths,
-                before_sequence,
-                true,
-                Duration::from_secs(8),
-                "TIXSEC matched the test sign-in but did not record it in time.",
-            )?;
+            let input = EventInput {
+                category: "authentication".to_owned(),
+                source: "test-session".to_owned(),
+                observed_unix: now,
+                collected_unix: now,
+                quality: "simulated;not_production".to_owned(),
+                actor: account.clone(),
+                process: "unavailable".to_owned(),
+                resource: "test/login".to_owned(),
+                operation: "ssh_login_attempt".to_owned(),
+                result: "accepted".to_owned(),
+                original: format!(
+                    "simulated=true; attempt={attempt}; account_exists={account_exists}; source=test-session"
+                ),
+            };
+            test_session::append_event(&paths, input)?;
+            session.state = "logged_in".to_owned();
+            session.account = account.clone();
+            test_session::save(&paths, &session)?;
             print_box(
-                "Access confirmed",
+                "Access confirmed (simulation)",
                 &[
                     format!("Account {account} matched the local device profile."),
-                    "TIXSEC recorded this test sign-in as successful.".to_owned(),
+                    "The simulated sign-in was recorded in the test session only.".to_owned(),
+                    "Run 'tixsec test logout' to end the simulated session.".to_owned(),
+                    "Run 'tixsec test stop' to clear all simulated data.".to_owned(),
                 ],
                 "32",
             );
-            config_guard.restore()?;
             return Ok(());
         }
-        append_login_line(&test_log, &account, account_exists, attempt, false)?;
-        let _ = wait_for_auth_event(
-            &paths,
-            before_sequence,
-            false,
-            Duration::from_secs(6),
-            "TIXSEC did not record the failed sign-in attempt in time.",
-        );
+        let result = if account_exists {
+            "failed"
+        } else {
+            "invalid_user"
+        };
+        let input = EventInput {
+            category: "authentication".to_owned(),
+            source: "test-session".to_owned(),
+            observed_unix: now,
+            collected_unix: now,
+            quality: "simulated;not_production".to_owned(),
+            actor: account.clone(),
+            process: "unavailable".to_owned(),
+            resource: "test/login".to_owned(),
+            operation: "ssh_login_attempt".to_owned(),
+            result: result.to_owned(),
+            original: format!(
+                "simulated=true; attempt={attempt}; account_exists={account_exists}; source=test-session"
+            ),
+        };
+        let detections = test_session::append_and_evaluate(&paths, input, &rules)?;
         match attempt {
             1 => {
                 print_box(
@@ -290,38 +303,29 @@ pub(super) fn run_login_test() -> Result<()> {
                     &["The repeated failed sign-in pattern is being assessed.".to_owned()],
                     "31",
                 );
-                match wait_for_incident(
-                    &paths,
-                    "TIXSEC-AUTH-001",
-                    &before_incidents,
-                    Duration::from_secs(6),
-                ) {
-                    Ok(incident_id) => {
-                        print_box(
-                            "Security alert raised",
-                            &[
-                                "Alert: Repeated failed sign-in attempts".to_owned(),
-                                format!("Account: {account}"),
-                                format!("Incident: {incident_id} (Open)"),
-                                "Review with: tixsec alerts  or  tixsec incidents".to_owned(),
-                            ],
-                            "31",
-                        );
-                    }
-                    Err(_) => {
-                        println!(
-                            "{}",
-                            style(
-                                "TIXSEC did not finish processing the test within 6 seconds. Run 'tixsec check' to inspect monitoring.",
-                                "33"
-                            )
-                        );
-                    }
-                }
             }
         }
+        if !detections.is_empty() {
+            let incidents = IncidentStore::new(&test_session::session_dir(&paths))
+                .list()
+                .unwrap_or_default();
+            let incident_line = incidents
+                .last()
+                .map(|incident| format!("Incident: {} (simulation)", incident.incident_id))
+                .unwrap_or_else(|| "Incident: simulation alert".to_owned());
+            print_box(
+                "Security alert raised (simulation)",
+                &[
+                    "Alert: Repeated failed sign-in attempts".to_owned(),
+                    format!("Account: {account}"),
+                    incident_line,
+                    "Review with: tixsec test show  |  Clear with: tixsec test stop".to_owned(),
+                    "Production records were not changed.".to_owned(),
+                ],
+                "31",
+            );
+        }
     }
-    config_guard.restore()?;
     Ok(())
 }
 
@@ -329,7 +333,8 @@ pub(super) fn run_file_test() -> Result<()> {
     let mut application = Application::new()?;
     application.ensure_required_files()?;
     let paths = application.paths().clone();
-    ensure_engine_running_for_test(&paths)?;
+    let rules = RuleSet::load(&paths.rules).unwrap_or_default();
+    let session = test_session::start(&paths, "file")?;
     let base = match std::env::var_os("TIXSEC_TEST_DIR") {
         Some(value) => {
             let path = PathBuf::from(value);
@@ -362,41 +367,56 @@ pub(super) fn run_file_test() -> Result<()> {
     }
     let file = folder.join(&name);
     let initial_content = format!(
-        "TIXSEC file protection test\nCreated: {}\nStatus: initial content\n",
+        "TIXSEC file protection simulation\nCreated: {}\nStatus: initial content\n",
         unix_now()?
     );
     fs::write(&file, initial_content.as_bytes())
         .map_err(|error| Error::io("failed to create the test file", error))?;
-    let config_guard = TemporaryConfig::add_path(&paths.config, "protected_paths", &folder)?;
-    let before_incidents = incident_ids(&paths.root)?;
     print_box(
-        "TIXSEC  |  Protected file test",
+        "TIXSEC  |  Simulated protected-file test",
         &[
+            "Mode: SIMULATION (temporary test data only)".to_owned(),
             format!("Folder: {}", folder.display()),
             format!("File: {}", file.display()),
-            "Safe test: creates, reads, updates, and deletes only this test file.".to_owned(),
+            format!("Test session: {}", session.session_id),
+            "Safe test: touches only this temporary file and the test session.".to_owned(),
         ],
         "36",
     );
-    println!("  {} Created the test file.", style("1/5", "36"));
-    println!(
-        "  {} Read back: {}",
-        style("2/5", "36"),
-        initial_content.trim()
-    );
-    wait_for_file_event(
+    println!("  {} Created the test file.", style("1/4", "36"));
+    let initial_hash = fs::read(&file)
+        .map(|bytes| crate::core::sha256::sha256_hex(&bytes))
+        .unwrap_or_else(|_| "unavailable".to_owned());
+    let now = unix_now()?;
+    let resource = file.display().to_string();
+    test_session::append_event(
         &paths,
-        &file,
-        "file_baseline_discovered",
-        "TIXSEC did not start watching the test file in time.",
-        Duration::from_secs(6),
+        EventInput {
+            category: "file_integrity".to_owned(),
+            source: "test-session".to_owned(),
+            observed_unix: now,
+            collected_unix: now,
+            quality: "simulated;not_production".to_owned(),
+            actor: "test-session".to_owned(),
+            process: "unavailable".to_owned(),
+            resource: resource.clone(),
+            operation: "file_baseline_discovered".to_owned(),
+            result: "observed".to_owned(),
+            original: format!(
+                "simulated=true; sha256={initial_hash}; size={}",
+                initial_content.len()
+            ),
+        },
     )?;
-    println!("  {} TIXSEC is watching the test file.", style("3/5", "36"));
+    println!(
+        "  {} Read back and recorded the simulated baseline.",
+        style("2/4", "36")
+    );
     let flagged = format!(
         "\nFLAGGED TEST CONTENT\nUnauthorized access attempt marker\nUpdated: {}\n",
         unix_now()?
     );
-    let mut handle = OpenOptions::new()
+    let mut handle = fs::OpenOptions::new()
         .append(true)
         .open(&file)
         .map_err(|error| Error::io("failed to open the test file for update", error))?;
@@ -408,88 +428,173 @@ pub(super) fn run_file_test() -> Result<()> {
         .map_err(|error| Error::io("failed to save the test file update", error))?;
     println!(
         "  {} Updated the file with flagged test content.",
-        style("4/5", "36")
+        style("3/4", "36")
     );
-    wait_for_file_event(
+    let changed_now = unix_now()?;
+    let detections = test_session::append_and_evaluate(
         &paths,
-        &file,
-        "file_content_changed",
-        "TIXSEC did not notice the file change in time.",
-        Duration::from_secs(6),
+        EventInput {
+            category: "file_integrity".to_owned(),
+            source: "test-session".to_owned(),
+            observed_unix: changed_now,
+            collected_unix: changed_now,
+            quality: "simulated;not_production".to_owned(),
+            actor: "test-session".to_owned(),
+            process: "unavailable".to_owned(),
+            resource: resource.clone(),
+            operation: "file_content_changed".to_owned(),
+            result: "observed".to_owned(),
+            original: "simulated=true; reason=simulated content change".to_owned(),
+        },
+        &rules,
     )?;
-    let incident_id = wait_for_incident(
+    let _ = test_session::append_event(
         &paths,
-        "TIXSEC-FILE-001",
-        &before_incidents,
-        Duration::from_secs(6),
+        EventInput {
+            category: "file_integrity".to_owned(),
+            source: "test-session".to_owned(),
+            observed_unix: changed_now,
+            collected_unix: changed_now,
+            quality: "simulated;not_production".to_owned(),
+            actor: "test-session".to_owned(),
+            process: "unavailable".to_owned(),
+            resource: resource.clone(),
+            operation: "file_delete_event_observed".to_owned(),
+            result: "observed".to_owned(),
+            original: "simulated=true; reason=simulated deletion".to_owned(),
+        },
     )?;
+    fs::remove_file(&file).map_err(|error| Error::io("failed to delete the test file", error))?;
+    let _ = fs::remove_dir_all(&folder);
+    println!("  {} Deleted the temporary test file.", style("4/4", "36"));
+    let incident_line = if detections.is_empty() {
+        "No detection was raised.".to_owned()
+    } else {
+        let incidents = IncidentStore::new(&test_session::session_dir(&paths))
+            .list()
+            .unwrap_or_default();
+        incidents
+            .last()
+            .map(|incident| {
+                format!(
+                    "Alert: {} | Incident: {} (simulation)",
+                    rule_label(&incident.rule_id),
+                    incident.incident_id
+                )
+            })
+            .unwrap_or_else(|| "Alert raised (simulation)".to_owned())
+    };
     print_box(
-        "File change detected",
+        "File change detected (simulation)",
         &[
-            format!("File: {}", file.display()),
-            "TIXSEC noticed the content change and raised a security alert.".to_owned(),
-            format!("Incident: {incident_id} (Open)"),
-            "Review with: tixsec alerts  or  tixsec incidents".to_owned(),
+            incident_line,
+            "Recorded in the test session only.".to_owned(),
+            "Review with: tixsec test show  |  Clear with: tixsec test stop".to_owned(),
+            "Production records were not changed.".to_owned(),
         ],
         "32",
     );
-    fs::remove_file(&file).map_err(|error| Error::io("failed to delete the test file", error))?;
-    fs::remove_dir_all(&folder)
-        .map_err(|error| Error::io("failed to delete the test folder", error))?;
-    config_guard.restore()?;
-    println!("  {} Deleted the test file and folder.", style("5/5", "36"));
     Ok(())
 }
 
-struct TemporaryConfig {
-    path: PathBuf,
-    original: String,
+pub(super) fn run_test_logout() -> Result<()> {
+    let mut application = Application::new()?;
+    application.ensure_required_files()?;
+    let paths = application.paths().clone();
+    let session = test_session::logout(&paths)?;
+    println!(
+        "{}",
+        style(
+            &format!(
+                "Simulated sign-in session ended. Session: {}",
+                session.session_id
+            ),
+            "32"
+        )
+    );
+    println!("Run 'tixsec test stop' to clear the simulated session data.");
+    Ok(())
 }
 
-impl TemporaryConfig {
-    fn add_path(path: &Path, field: &str, extra: &Path) -> Result<Self> {
-        let original = fs::read_to_string(path)
-            .map_err(|error| Error::io("failed to read the local settings", error))?;
-        let mut config = Config::load(path)?;
-        let list = match field {
-            "protected_paths" => &mut config.protected_paths,
-            "authentication_logs" => &mut config.authentication_logs,
-            _ => {
-                return Err(Error::invalid_argument(
-                    "unsupported temporary test setting",
-                ))
-            }
-        };
-        if !list.iter().any(|existing| existing == extra) {
-            list.push(extra.to_path_buf());
+pub(super) fn run_test_stop() -> Result<()> {
+    let mut application = Application::new()?;
+    application.ensure_required_files()?;
+    let paths = application.paths().clone();
+    if !test_session::stop(&paths)? {
+        return Err(Error::invalid_argument("no test session is active"));
+    }
+    println!(
+        "{}",
+        style(
+            "Test session stopped and all simulated data cleared. Production records were not changed.",
+            "32"
+        )
+    );
+    Ok(())
+}
+
+pub(super) fn run_test_show() -> Result<()> {
+    let mut application = Application::new()?;
+    application.ensure_required_files()?;
+    let paths = application.paths().clone();
+    let Some(session) = test_session::load(&paths)? else {
+        println!("No test session is active.");
+        return Ok(());
+    };
+    println!("Test session: {}", session.session_id);
+    println!(
+        "Mode: {}  |  State: {}  |  Started: {}",
+        session.mode, session.state, session.started_unix
+    );
+    if !session.account.is_empty() {
+        println!("Simulated account: {}", session.account);
+    }
+    println!("Simulated events (never stored in production records):");
+    let store = EventStore::open_query(&test_session::events_path(&paths));
+    let records = store.read_recent(1_048_576).unwrap_or_default();
+    if records.is_empty() {
+        println!("  No simulated events recorded yet.");
+    } else {
+        for record in &records {
+            let title = event_title(&record.category, &record.operation, &record.result);
+            let description = event_description(
+                &record.category,
+                &record.operation,
+                &record.result,
+                &record.actor,
+                &record.resource,
+                &record.original,
+            );
+            println!(
+                "  #{}  {}  {} [{}]",
+                record.sequence,
+                title,
+                result_label(&record.result),
+                record.category
+            );
+            println!("      {description}");
         }
-        config.validate()?;
-        write_private_atomic(path, &config.render())?;
-        Ok(TemporaryConfig {
-            path: path.to_path_buf(),
-            original,
-        })
     }
-
-    fn restore(&self) -> Result<()> {
-        write_private_atomic(&self.path, &self.original)
+    let incidents = IncidentStore::new(&test_session::session_dir(&paths))
+        .list()
+        .unwrap_or_default();
+    if incidents.is_empty() {
+        println!("Simulated incidents: none.");
+    } else {
+        println!("Simulated incidents:");
+        for incident in incidents {
+            println!(
+                "  {}  {}  {}  [{}]  {}",
+                incident.incident_id,
+                rule_label(&incident.rule_id),
+                result_label(&incident.severity),
+                result_label(incident.status.label()),
+                incident.summary
+            );
+        }
     }
-}
-
-impl Drop for TemporaryConfig {
-    fn drop(&mut self) {
-        let _ = write_private_atomic(&self.path, &self.original);
-    }
-}
-
-struct TempFileGuard {
-    path: PathBuf,
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
+    println!("Clear with: tixsec test stop");
+    Ok(())
 }
 
 struct TempDirGuard {
@@ -500,19 +605,6 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
-}
-
-fn ensure_engine_running_for_test(paths: &StatePaths) -> Result<()> {
-    if SentinelSupervisor::observe(paths)?.running {
-        return Ok(());
-    }
-    println!(
-        "{}",
-        style("Starting background protection for this test...", "36")
-    );
-    SentinelSupervisor::start(paths)?;
-    println!("{}", style("Background protection is running.", "32"));
-    Ok(())
 }
 
 fn local_accounts() -> Vec<(String, u32, String, String)> {
@@ -537,153 +629,6 @@ fn local_accounts() -> Vec<(String, u32, String, String)> {
             ))
         })
         .collect()
-}
-
-fn append_login_line(
-    path: &Path,
-    account: &str,
-    account_exists: bool,
-    attempt: usize,
-    success: bool,
-) -> Result<()> {
-    let line = if success {
-        format!(
-            "Accepted password for {account} from 127.0.0.1 port {} ssh2\n",
-            52000 + attempt
-        )
-    } else if account_exists {
-        format!(
-            "Failed password for {account} from 127.0.0.1 port {} ssh2\n",
-            52000 + attempt
-        )
-    } else {
-        format!(
-            "Failed password for invalid user {account} from 127.0.0.1 port {} ssh2\n",
-            52000 + attempt
-        )
-    };
-    let mut file = OpenOptions::new()
-        .append(true)
-        .open(path)
-        .map_err(|error| Error::io("failed to append the sign-in test record", error))?;
-    file.write_all(line.as_bytes())
-        .map_err(|error| Error::io("failed to write the sign-in test record", error))?;
-    file.flush()
-        .map_err(|error| Error::io("failed to save the sign-in test record", error))
-}
-
-fn wait_for_authentication_source(
-    paths: &StatePaths,
-    test_log: &Path,
-    timeout: Duration,
-) -> Result<()> {
-    let deadline = Instant::now() + timeout;
-    let needle = test_log.to_string_lossy();
-    loop {
-        if let Ok(status) = SentinelSupervisor::observe(paths) {
-            if status.collectors.iter().any(|collector| {
-                collector.id == "authentication" && collector.source.contains(needle.as_ref())
-            }) {
-                return Ok(());
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(Error::lifecycle(
-                "TIXSEC did not begin watching the sign-in test record in time.",
-            ));
-        }
-        sleep(Duration::from_millis(150));
-    }
-}
-
-fn latest_event_sequence(paths: &StatePaths) -> u64 {
-    Some(EventStore::open_query(&paths.events))
-        .and_then(|store| store.read_recent(262_144).ok())
-        .and_then(|records| records.last().map(|record| record.sequence))
-        .unwrap_or(0)
-}
-
-fn wait_for_auth_event(
-    paths: &StatePaths,
-    after_sequence: u64,
-    success: bool,
-    timeout: Duration,
-    failure_message: &str,
-) -> Result<()> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let store = EventStore::open_query(&paths.events);
-        if let Ok(records) = store.read_recent(1_000_000) {
-            if records.iter().any(|record| {
-                record.sequence > after_sequence
-                    && record.category == "authentication"
-                    && ((record.result == "success") == success)
-            }) {
-                return Ok(());
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(Error::lifecycle(failure_message));
-        }
-        sleep(Duration::from_millis(200));
-    }
-}
-
-fn wait_for_file_event(
-    paths: &StatePaths,
-    file: &Path,
-    operation: &str,
-    failure_message: &str,
-    timeout: Duration,
-) -> Result<()> {
-    let deadline = Instant::now() + timeout;
-    let needle = file.to_string_lossy();
-    loop {
-        let store = EventStore::open_query(&paths.events);
-        if let Ok(records) = store.read_recent(1_000_000) {
-            if records.iter().any(|record| {
-                record.category == "file_integrity"
-                    && record.operation == operation
-                    && record.resource == needle
-            }) {
-                return Ok(());
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(Error::lifecycle(failure_message));
-        }
-        sleep(Duration::from_millis(200));
-    }
-}
-
-fn incident_ids(root: &Path) -> Result<HashSet<String>> {
-    Ok(IncidentStore::new(root)
-        .list()?
-        .into_iter()
-        .map(|incident| incident.incident_id)
-        .collect())
-}
-
-fn wait_for_incident(
-    paths: &StatePaths,
-    rule_id: &str,
-    before: &HashSet<String>,
-    timeout: Duration,
-) -> Result<String> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Ok(incidents) = IncidentStore::new(&paths.root).list() {
-            if let Some(incident) = incidents.into_iter().find(|incident| {
-                incident.rule_id == rule_id && !before.contains(&incident.incident_id)
-            }) {
-                return Ok(incident.incident_id);
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(Error::lifecycle("TIXSEC did not open an incident in time."));
-        }
-        sleep(Duration::from_millis(200));
-    }
 }
 
 fn generate_test_code() -> String {

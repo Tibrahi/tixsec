@@ -225,7 +225,7 @@ impl SystemdClient {
     }
 }
 
-fn authenticate(stream: &mut UnixStream) -> Result<()> {
+pub(crate) fn authenticate(stream: &mut UnixStream) -> Result<()> {
     let uid = current_effective_uid()?.ok_or_else(|| {
         Error::permission("unable to determine effective UID for systemd authentication")
     })?;
@@ -271,7 +271,7 @@ fn read_line(stream: &mut UnixStream) -> Result<String> {
         .map_err(|_| Error::lifecycle("systemd authentication response is not valid UTF-8"))
 }
 
-fn read_exact(stream: &mut UnixStream, buffer: &mut [u8]) -> Result<()> {
+pub(crate) fn read_exact(stream: &mut UnixStream, buffer: &mut [u8]) -> Result<()> {
     stream
         .read_exact(buffer)
         .map_err(|error| Error::io("failed to read systemd D-Bus response", error))
@@ -371,19 +371,19 @@ fn encode_string(value: &str) -> Vec<u8> {
     bytes.extend_from_slice(&(value.len() as u32).to_le_bytes());
     bytes.extend_from_slice(value.as_bytes());
     bytes.push(0);
-    align(&mut bytes, 4);
     bytes
 }
 
-fn encode_strings(values: &[&str]) -> Vec<u8> {
+pub(crate) fn encode_strings(values: &[&str]) -> Vec<u8> {
     let mut body = Vec::new();
     for value in values {
+        align(&mut body, 4);
         body.extend(encode_string(value));
     }
     body
 }
 
-fn parse_header_fields(bytes: &[u8]) -> Result<HeaderFields> {
+pub(crate) fn parse_header_fields(bytes: &[u8]) -> Result<HeaderFields> {
     let mut fields = HeaderFields::default();
     let mut offset = 0usize;
     while offset < bytes.len() {
@@ -421,8 +421,12 @@ fn parse_header_fields(bytes: &[u8]) -> Result<HeaderFields> {
                 let value = decode_string_at(bytes, offset)?;
                 let value_length = value.len();
                 match code {
+                    1 => fields.path = Some(value),
+                    2 => fields.interface = Some(value),
+                    3 => fields.member = Some(value),
                     4 => fields.error_name = Some(value),
                     6 => fields.destination = Some(value),
+                    7 => fields.sender = Some(value),
                     _ => {}
                 }
                 offset += 4 + value_length + 1;
@@ -488,7 +492,6 @@ fn decode_string_at(bytes: &[u8], offset: usize) -> Result<String> {
     if bytes.get(end).copied() != Some(0) {
         return Err(Error::lifecycle("D-Bus string is not null-terminated"));
     }
-    end += 1;
     let value = bytes
         .get(start..end)
         .ok_or_else(|| Error::lifecycle("D-Bus string is truncated"))?;
@@ -497,18 +500,22 @@ fn decode_string_at(bytes: &[u8], offset: usize) -> Result<String> {
 }
 
 #[derive(Default)]
-struct HeaderFields {
-    reply_serial: Option<u32>,
-    error_name: Option<String>,
-    destination: Option<String>,
-    signature: Option<String>,
+pub(crate) struct HeaderFields {
+    pub(crate) reply_serial: Option<u32>,
+    pub(crate) error_name: Option<String>,
+    pub(crate) destination: Option<String>,
+    pub(crate) signature: Option<String>,
+    pub(crate) path: Option<String>,
+    pub(crate) interface: Option<String>,
+    pub(crate) member: Option<String>,
+    pub(crate) sender: Option<String>,
 }
 
-fn aligned_offset(offset: usize, alignment: usize) -> usize {
+pub(crate) fn aligned_offset(offset: usize, alignment: usize) -> usize {
     offset.div_ceil(alignment) * alignment
 }
 
-fn padding_to_8(length: usize) -> usize {
+pub(crate) fn padding_to_8(length: usize) -> usize {
     (8 - (length % 8)) % 8
 }
 

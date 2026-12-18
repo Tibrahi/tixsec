@@ -425,3 +425,58 @@ tixsec package [file.tar]
 - Local state directories use private permissions.
 - The test commands restore the original settings and remove their temporary files.
 - Device ID is hidden by default in the graphical profile and can be revealed with the eye control.
+
+## Responsive dashboard and new protection commands
+
+### Responsive graphical dashboard
+
+`tixsec gui` now adapts automatically to the screen and window size:
+
+- Reads the real screen dimensions and DPI from X11 (and optional `Xft.dpi`), selects the
+  nearest Roboto and icon sizes, and opens a centered window sized to 85% of the screen
+  (clamped between 800×560 and 1440×900).
+- Handles live window resizing (`ConfigureNotify`) and reflows between wide, medium, and
+  compact layouts.
+- Scrolls with the mouse wheel, arrow keys, and Page Up/Down; shows scrollbars when content
+  extends below the fold.
+- Visualises real TIXSEC data: protection status ring, engine state, activity count with a
+  24-hour bar sparkline, incident count, monitoring health bars, recent alerts, an activity
+  mix donut chart with legend, and monitoring limits.
+- While a test session is active, the header shows a `SIMULATION` pill and the footer notes
+  that simulated data is displayed.
+
+### New protection commands
+
+```bash
+tixsec protect                              # protection overview
+tixsec protect enable | disable             # toggle the protection setting
+tixsec protect baseline list
+tixsec protect baseline add <path>          # approve a file or directory baseline
+tixsec protect baseline remove <path>
+tixsec protect baseline verify
+tixsec protect startup baseline
+tixsec protect startup verify
+tixsec protect network baseline
+tixsec protect network verify
+tixsec protect backup list
+tixsec protect backup add <name> <manifest-file>
+tixsec protect backup verify [name]
+tixsec protect scan <path>                  # deterministic malicious-file indicators
+tixsec monitor                              # collector health and monitoring gaps
+tixsec attempts [count]                     # sign-in attempt history and changing-username patterns
+tixsec attempts investigate
+tixsec logs [count]                         # plain-language security records
+tixsec block <ip> --yes                     # verified reversible blackhole route (root)
+tixsec unblock <ip> --yes
+tixsec network blocks
+tixsec maintenance compact --yes            # safe retention compaction
+tixsec test evaluate                        # deterministic protection evaluation suite
+tixsec test logout | test stop | test show  # manage the isolated simulation session
+tixsec install                              # elevated native service installation
+```
+
+### Simulation mode
+
+`tixsec test login`, `tixsec test file`, and `tixsec test evaluate` never write simulated
+events or incidents into production records. Test data lives under
+`runtime/test-session/` and is cleared by `tixsec test stop`.

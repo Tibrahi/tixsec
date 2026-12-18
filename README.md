@@ -4,26 +4,44 @@ TIXSEC is a native Rust endpoint-security and forensic platform under phased dev
 
 Current status:
 
-- **Phase 0 complete:** architecture, capability assessment, traceability, risk register, and implementation plan.
-- **Phase 1 complete:** Rust foundation, configuration, profiles, lifecycle, and terminal foundation.
-- **Phase 2 implemented:** independent SENTINEL engine and native systemd service integration; root installation and reboot validation remain pending.
-- **Phase 3 complete as initial collector layer:** real Linux process/network snapshot collectors and explicit monitoring gaps.
-- **Phase 4 complete:** SHA-256-verified append-oriented event storage, restart recovery, and corruption detection.
-- **Phase 5 complete for supported Linux authentication sources:** OpenSSH `sshd` logs plus native `wtmp`/`btmp` records, persistent tailing, and evidence-based repeated-failure investigation.
-- **Phase 6 complete for snapshot-based process lifecycle tracking:** stable process-instance identity, PID-reuse detection, parent-child evidence, and historical process investigation. Event-driven process-connector ingestion remains an explicit gap.
-- **Phase 7 complete for protected-file integrity:** configurable protected paths, metadata and streaming SHA-256 observations, native inotify events, and persistent file history.
-- **Phase 8 complete for network observation and policy evaluation:** real `/proc/net` connections, socket-inode process association, deterministic local policies, and persistent network/policy events. Enforcement remains observation-only.
-- **Phase 9 complete for deterministic detection:** versioned rules, thresholds, time windows, evidence-backed findings, persistent detections, and alert commands.
-- **Phase 10 complete for event correlation:** evidence-referenced relationships, confidence levels, non-causal weak associations, and persistent correlation records.
-- **Phase 11 complete for incident reconstruction:** persistent incidents, ordered timelines, evidence references, missing-information reporting, and lifecycle commands.
-- **Phase 12 complete for forensic evidence:** SHA-256 hash-linked evidence chain, continuity verification, tamper detection, and verifiable evidence export.
-- **Phase 13 complete for controlled process containment:** explicit `--yes` approval, stable identity verification, `SIGSTOP` containment, `SIGCONT` rollback, post-action verification, and audit records.
-- **Phase 14 complete for native dashboard:** direct X11 native graphical dashboard with live read-only TIXSEC data and no third-party UI crates.
-- **Phase 15 complete for terminal administration:** diagnostics, maintenance, rule/policy validation, collector/gap views, and administrative commands for every implemented subsystem.
-- **Phase 16 complete for validation:** non-destructive self-tests, corruption/recovery checks, evidence tamper tests, deterministic detection/correlation tests, and enforcement approval tests.
-- **Phase 17 implemented for Linux release preparation:** native USTAR packaging, safe upgrade command, user/admin/security/troubleshooting documentation. Privileged service installation and reboot validation remain pending.
+- **Phases 0–17 complete:** native Rust foundation, SENTINEL engine, Linux collectors,
+  SHA-256 event store and evidence chain, deterministic rules, correlation, incidents,
+  reversible process containment, systemd service integration, dashboard, terminal
+  administration, self-tests, packaging, and documentation.
+- **Responsive dashboard complete:** `tixsec gui` detects screen size and DPI, opens at a
+  screen-aware size, handles live window resizing (`ConfigureNotify`), scrolls with mouse
+  wheel and arrow keys, and reflows between wide, medium, and compact layouts with
+  professional data visualisation (KPI rings, monitoring health bars, activity donut chart,
+  24-hour activity bars, scrollbars). `tixsec dashboard` and history views adapt to terminal
+  width.
+- **Test-session isolation complete:** `tixsec test login`, `test file`, `test logout`,
+  `test stop`, and `test show` use temporary storage under `runtime/test-session/`; simulated
+  events and incidents never touch production records, and the dashboard shows a simulation
+  banner while a session is active.
+- **Storage hardening complete:** integrity-checked stores for approved file baselines,
+  startup baselines, network configuration baselines, attempt history, recovery checkpoints,
+  backup manifests, and network blocks; retention compaction (`tixsec maintenance compact
+  --yes`) archives pruned events and writes a retention header that keeps evidence
+  verification valid; multi-process event appends are serialised with a native file lock.
+- **Protection domains extended:** deterministic malicious-file inspection and bad-hash list,
+  directory/file baselines and permission/owner/delete/new-executable rules, credential-abuse
+  attempt analysis (changing usernames), privilege-change monitoring, memory and system
+  activity thresholds, startup integrity verification, removable-media/mount monitoring,
+  UDP and traffic-counter network observation, passive network device discovery, network
+  configuration baseline verification, deterministic port-scan/beaconing/traffic-volume
+  rules, and verified reversible network blocking via native netlink blackhole routes.
+- **Evaluation harness complete:** `tixsec test evaluate` runs a deterministic synthetic
+  attack and benign-control suite in isolated temporary storage and reports detection rate,
+  false-positive rate, response accuracy, and resource consumption.
+- **Still pending:** Windows/macOS implementations, native D-Bus logind signal subscription,
+  operator re-authentication via PAM/OS auth, and privileged systemd/reboot validation.
+  Protection remains `DEGRADED`, never `ACTIVE`, because these gates are not yet verified.
 
-TIXSEC now persists events, evaluates deterministic detection rules, preserves hash-linked forensic evidence, supports authorized reversible process containment, and provides a native X11/XWayland dashboard. Protection remains `DEGRADED`, never `ACTIVE`, because privileged deployment validation and some capabilities remain incomplete.
+TIXSEC persists events, evaluates deterministic detection rules, preserves hash-linked
+forensic evidence, supports authorized reversible process containment and network blocking,
+and provides a responsive native X11/XWayland dashboard. Protection remains `DEGRADED`,
+never `ACTIVE`, because privileged deployment validation and cross-platform support remain
+incomplete.
 
 ## Non-negotiable constraints
 
@@ -66,7 +84,29 @@ sudo tixsec enable  # install native systemd service
 sudo tixsec disable # remove native systemd service
 ```
 
-`tixsec gui` opens the native X11/XWayland dashboard with Roboto typography, the original animated TIXSEC GIF logo, Font Awesome icons, dark/light themes, and Overview, History, Incidents, Profile, and Settings pages. `tixsec dashboard` is the clean terminal view.
+`tixsec gui` opens the responsive native X11/XWayland dashboard with Roboto typography, the original animated TIXSEC GIF logo, Font Awesome icons, dark/light themes, live resize support, DPI scaling, scrolling, and Overview, History, Incidents, Profile, and Settings pages. `tixsec dashboard` is the clean terminal view and adapts to terminal width.
+
+Additional protection commands:
+
+```sh
+tixsec protect                         # protection status, baselines, backups
+tixsec protect baseline add <path>     # approve a file or folder baseline
+tixsec protect baseline verify         # compare files against approved baselines
+tixsec protect scan <path>             # deterministic malicious-file indicators
+tixsec protect startup baseline|verify # startup integrity baseline
+tixsec protect network baseline|verify # network configuration baseline
+tixsec protect backup add|verify       # backup manifest integrity checks
+tixsec monitor                         # collector health and monitoring gaps
+tixsec attempts [count]                # sign-in attempt history and patterns
+tixsec logs [count]                    # plain-language security records
+tixsec block <ip> --yes                # verified reversible network block
+tixsec unblock <ip> --yes
+tixsec network blocks
+tixsec maintenance compact --yes       # safe evidence retention compaction
+tixsec test evaluate                   # deterministic protection evaluation suite
+tixsec test logout | stop | show       # manage the isolated simulation session
+tixsec install                         # elevated native service installation
+```
 
 For the full feature and command guide, see [Complete system guide](docs/system-guide.md).
 

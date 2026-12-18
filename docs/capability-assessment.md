@@ -67,3 +67,28 @@ This assessment is Linux-first. No capability is considered operational beyond i
 | Enforcement | Native process/network/OS restrictions | Requires root and result verification |
 | Desktop UI | Direct native X11 protocol | Implemented read-only; Wayland-native rendering remains future work |
 | Cross-platform expansion | Windows/macOS native APIs | Deferred until Linux release is complete |
+
+## D. Hardening pass additions (verified in the development session)
+
+| Capability | Native interface | Result |
+|---|---|---|
+| Responsive X11 dashboard | X11 setup screen dimensions, DPI, ConfigureNotify, clipping | Implemented and visually validated under Xvfb |
+| Terminal responsive output | `TIOCGWINSZ` ioctl | Implemented |
+| Isolated test sessions | Temporary integrity stores under `runtime/test-session/` | Implemented and tested |
+| File baseline approval/verification | Metadata + streaming SHA-256 | Implemented and tested |
+| Deterministic malicious-file indicators | Magic bytes, permissions, extensions, local bad-hash list | Implemented and tested |
+| Backup manifest verification | SHA-256 manifest checks | Implemented and tested |
+| Attempt history and changing-username detection | Authentication events + sliding window | Implemented and tested |
+| Privilege configuration/transition monitoring | `/etc` snapshots + `/proc/<pid>/status` | Implemented |
+| Memory and process-count thresholds | `/proc/meminfo`, `/proc` | Implemented and tested |
+| Startup integrity baseline | Startup directories/files hashed | Implemented |
+| Removable media/mount monitoring | `/sys/block`, `/proc/mounts` | Implemented |
+| UDP + traffic counters | `/proc/net/udp*`, `/proc/net/dev` | Implemented |
+| Passive network device discovery | `/proc/net/arp` | Implemented and tested |
+| Network configuration baseline | Routes, DNS, hosts, interfaces digest | Implemented and tested |
+| Deterministic network anomalies | Port scan, beaconing, volume thresholds | Implemented and tested |
+| Reversible network blocking | Native netlink blackhole route | Implemented; privileged live test pending |
+| Retention compaction | Archive + retention header + evidence compatibility | Implemented and tested |
+| Concurrent event append safety | Native `flock` serialisation | Implemented and verified |
+| Deterministic evaluation suite | `tixsec test evaluate` | Implemented; 20 attack + 5 benign scenarios |
+| Cross-platform Windows/macOS | Not implemented | Remaining |

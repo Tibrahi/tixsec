@@ -8,10 +8,9 @@ use crate::core::error::{Error, Result};
 use crate::core::lifecycle::Application;
 use canvas::Canvas;
 use dashboard::{
-    data_refresh_interval, history_row_rect, incident_row_rect, load_machine_id_visibility,
-    machine_id_toggle_rect, render_dashboard, render_logo_region, save_machine_id_visibility,
-    settings_privacy_rect, tab_rects, theme_button_rect, DashboardSnapshot, Page, Theme, HEIGHT,
-    LOGO_BADGE_PAD, LOGO_SIZE, LOGO_X, LOGO_Y, WIDTH,
+    data_refresh_interval, load_machine_id_visibility, render_dashboard, render_logo_region,
+    save_machine_id_visibility, DashboardSnapshot, Layout, Page, Theme, DEFAULT_HEIGHT,
+    DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH,
 };
 use font::FontAtlas;
 use gif::{decode_logo, GifAnimation, LOGO_GIF};
@@ -164,6 +163,7 @@ fn build_setup_request(cookie: &[u8]) -> Vec<u8> {
     setup
 }
 
+#[derive(Clone, Copy, Debug)]
 struct DisplayInfo {
     resource_base: u32,
     root_window: u32,
@@ -174,6 +174,10 @@ struct DisplayInfo {
     red_mask: u32,
     green_mask: u32,
     blue_mask: u32,
+    screen_width: u16,
+    screen_height: u16,
+    screen_width_mm: u16,
+    screen_height_mm: u16,
 }
 
 fn parse_display_info(response: &[u8]) -> Result<DisplayInfo> {
@@ -207,6 +211,26 @@ fn parse_display_info(response: &[u8]) -> Result<DisplayInfo> {
     );
     let black_pixel = u32::from_le_bytes(
         response[screens_start + 12..screens_start + 16]
+            .try_into()
+            .unwrap(),
+    );
+    let screen_width = u16::from_le_bytes(
+        response[screens_start + 20..screens_start + 22]
+            .try_into()
+            .unwrap(),
+    );
+    let screen_height = u16::from_le_bytes(
+        response[screens_start + 22..screens_start + 24]
+            .try_into()
+            .unwrap(),
+    );
+    let screen_width_mm = u16::from_le_bytes(
+        response[screens_start + 24..screens_start + 26]
+            .try_into()
+            .unwrap(),
+    );
+    let screen_height_mm = u16::from_le_bytes(
+        response[screens_start + 26..screens_start + 28]
             .try_into()
             .unwrap(),
     );
@@ -269,7 +293,65 @@ fn parse_display_info(response: &[u8]) -> Result<DisplayInfo> {
         red_mask,
         green_mask,
         blue_mask,
+        screen_width,
+        screen_height,
+        screen_width_mm,
+        screen_height_mm,
     })
+}
+
+fn compute_scale(display: &DisplayInfo, xft_dpi: Option<f32>) -> f32 {
+    let dpi = xft_dpi.unwrap_or_else(|| {
+        if display.screen_height_mm > 0 && display.screen_height > 0 {
+            display.screen_height as f32 * 25.4 / display.screen_height_mm as f32
+        } else if display.screen_width_mm > 0 && display.screen_width > 0 {
+            display.screen_width as f32 * 25.4 / display.screen_width_mm as f32
+        } else {
+            96.0
+        }
+    });
+    if dpi >= 168.0 {
+        1.5
+    } else if dpi >= 120.0 {
+        1.25
+    } else {
+        1.0
+    }
+}
+
+fn initial_window_size(screen_width: u16, screen_height: u16) -> (i32, i32) {
+    let screen_w = if screen_width == 0 {
+        1920
+    } else {
+        screen_width as i32
+    };
+    let screen_h = if screen_height == 0 {
+        1080
+    } else {
+        screen_height as i32
+    };
+    let width = ((screen_w * 85) / 100)
+        .max(MIN_WIDTH.min(screen_w))
+        .min(1440.max(MIN_WIDTH));
+    let height = ((screen_h * 85) / 100)
+        .max(MIN_HEIGHT.min(screen_h))
+        .min(900.max(MIN_HEIGHT));
+    (width, height)
+}
+
+fn parse_xft_dpi(payload: &[u8]) -> Option<f32> {
+    let text = String::from_utf8_lossy(payload);
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Xft.dpi:") {
+            if let Ok(value) = rest.trim().parse::<f32>() {
+                if value >= 48.0 && value <= 400.0 {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
 }
 
 struct X11Connection {
@@ -294,6 +376,10 @@ struct X11Connection {
     page: Page,
     selected_event: usize,
     selected_incident: usize,
+    scroll: i32,
+    layout: Layout,
+    window_width: i32,
+    window_height: i32,
     logo_started: Instant,
     last_logo_frame: usize,
 }
@@ -341,9 +427,8 @@ impl X11Connection {
         let gc = display.resource_base | 2;
         let atlas = FontAtlas::load()?;
         let icons = IconAtlas::load()?;
-        let logo = decode_logo(LOGO_GIF, LOGO_SIZE)?;
+        let logo = decode_logo(LOGO_GIF, 64)?;
         let snapshot = DashboardSnapshot::load();
-        let canvas = Canvas::new(WIDTH as usize, HEIGHT as usize);
         let mut connection = X11Connection {
             stream,
             root_window: display.root_window,
@@ -354,7 +439,7 @@ impl X11Connection {
             red_table: channel_table(display.red_mask),
             green_table: channel_table(display.green_mask),
             blue_table: channel_table(display.blue_mask),
-            canvas,
+            canvas: Canvas::new(MIN_WIDTH as usize, MIN_HEIGHT as usize),
             atlas,
             icons,
             logo,
@@ -366,10 +451,32 @@ impl X11Connection {
             page: Page::Overview,
             selected_event: 0,
             selected_incident: 0,
+            scroll: 0,
+            layout: Layout::new(MIN_WIDTH, MIN_HEIGHT, 1.0),
+            window_width: DEFAULT_WIDTH,
+            window_height: DEFAULT_HEIGHT,
             logo_started: Instant::now(),
             last_logo_frame: usize::MAX,
         };
-        connection.create_window(display.root_visual, display.black_pixel)?;
+        let xft_dpi = connection.read_root_dpi();
+        let scale = compute_scale(&display, xft_dpi);
+        let (window_width, window_height) =
+            initial_window_size(display.screen_width, display.screen_height);
+        let window_x = ((display.screen_width as i32 - window_width) / 2).max(0);
+        let window_y = ((display.screen_height as i32 - window_height) / 2).max(0);
+        connection.layout = Layout::new(window_width, window_height, scale);
+        connection.canvas = Canvas::new(window_width as usize, window_height as usize);
+        connection.window_width = window_width;
+        connection.window_height = window_height;
+        connection.create_window(
+            display.root_visual,
+            display.black_pixel,
+            window_x,
+            window_y,
+            window_width,
+            window_height,
+        )?;
+        connection.set_size_hints()?;
         connection.create_gc()?;
         connection.set_window_title("TIXSEC Dashboard")?;
         connection.set_close_protocol()?;
@@ -377,6 +484,12 @@ impl X11Connection {
         connection.set_input_focus()?;
         connection.redraw_all()?;
         Ok(connection)
+    }
+
+    fn read_root_dpi(&mut self) -> Option<f32> {
+        let property = self.intern_atom("RESOURCE_MANAGER").ok()?;
+        let payload = self.get_property(self.root_window, property).ok()??;
+        parse_xft_dpi(&payload)
     }
 
     fn run_dashboard(&mut self) -> Result<()> {
@@ -388,19 +501,26 @@ impl X11Connection {
             if last_data_refresh.elapsed() >= data_refresh_interval() {
                 self.snapshot = DashboardSnapshot::refresh(&self.snapshot);
                 self.clamp_selection();
+                self.clamp_scroll();
                 self.redraw_all()?;
                 last_data_refresh = Instant::now();
             }
             let frame = self.logo.frame_at(self.logo_started.elapsed().as_millis());
             if frame != self.last_logo_frame {
                 self.last_logo_frame = frame;
-                render_logo_region(&mut self.canvas, self.theme, &self.logo, frame);
-                let badge_size = LOGO_SIZE as i32 + LOGO_BADGE_PAD * 2;
+                render_logo_region(
+                    &mut self.canvas,
+                    self.theme,
+                    &self.logo,
+                    frame,
+                    &self.layout,
+                );
+                let logo = self.layout.logo_rect();
                 self.put_image(
-                    LOGO_X - LOGO_BADGE_PAD,
-                    LOGO_Y - LOGO_BADGE_PAD,
-                    badge_size as usize,
-                    badge_size as usize,
+                    (logo.x - 4).max(0),
+                    (logo.y - 4).max(0),
+                    (logo.width + 8) as usize,
+                    (logo.height + 8) as usize,
                 )?;
             }
             match self.read_message()? {
@@ -409,6 +529,7 @@ impl X11Connection {
                     let event_type = message[0] & 0x7f;
                     match event_type {
                         12 => self.redraw_all()?,
+                        22 => self.handle_configure(&message)?,
                         2 => {
                             let keycode = message[1];
                             if keycode == 9 || keycode == 24 {
@@ -416,6 +537,7 @@ impl X11Connection {
                             }
                             if let Some(page) = Page::from_keycode(keycode) {
                                 self.page = page;
+                                self.scroll = 0;
                                 self.redraw_all()?;
                             } else if keycode == 28 {
                                 self.toggle_theme()?;
@@ -424,14 +546,28 @@ impl X11Connection {
                             } else if keycode == 27 {
                                 self.snapshot = DashboardSnapshot::load();
                                 self.clamp_selection();
+                                self.clamp_scroll();
                                 self.redraw_all()?;
                             } else if keycode == 111 {
-                                self.move_selection(-1)?;
+                                self.move_selection_or_scroll(-1)?;
                             } else if keycode == 116 {
-                                self.move_selection(1)?;
+                                self.move_selection_or_scroll(1)?;
+                            } else if keycode == 112 {
+                                self.scroll_by(-120)?;
+                            } else if keycode == 117 {
+                                self.scroll_by(120)?;
                             }
                         }
                         4 => {
+                            let button = message[1];
+                            if button == 4 {
+                                self.scroll_by(-64)?;
+                                continue;
+                            }
+                            if button == 5 {
+                                self.scroll_by(64)?;
+                                continue;
+                            }
                             let x = u16::from_le_bytes([message[24], message[25]]) as i32;
                             let y = u16::from_le_bytes([message[26], message[27]]) as i32;
                             self.handle_click(x, y)?;
@@ -445,47 +581,75 @@ impl X11Connection {
         Ok(())
     }
 
+    fn handle_configure(&mut self, message: &[u8; 32]) -> Result<()> {
+        let width = u16::from_le_bytes([message[20], message[21]]) as i32;
+        let height = u16::from_le_bytes([message[22], message[23]]) as i32;
+        if width <= 0 || height <= 0 {
+            return Ok(());
+        }
+        let width = width.max(MIN_WIDTH);
+        let height = height.max(MIN_HEIGHT);
+        if width == self.window_width && height == self.window_height {
+            return Ok(());
+        }
+        self.window_width = width;
+        self.window_height = height;
+        self.layout = Layout::new(width, height, self.layout.scale);
+        self.canvas = Canvas::new(width as usize, height as usize);
+        self.clamp_selection();
+        self.clamp_scroll();
+        self.redraw_all()
+    }
+
     fn handle_click(&mut self, x: i32, y: i32) -> Result<()> {
-        if theme_button_rect().contains(x, y) {
+        if self.layout.theme_button_rect().contains(x, y) {
             self.toggle_theme()?;
             return Ok(());
         }
-        if self.page == Page::Settings && x >= 48 && x < 180 && y >= 342 && y < 376 {
-            self.toggle_theme()?;
-            return Ok(());
-        }
-        for (page, rect) in tab_rects() {
+        for (page, rect) in self.layout.nav_tabs() {
             if rect.contains(x, y) {
                 self.page = page;
+                self.scroll = 0;
                 self.redraw_all()?;
                 return Ok(());
             }
         }
-        if self.page == Page::Profile && machine_id_toggle_rect().contains(x, y) {
-            self.toggle_machine_id()?;
-            return Ok(());
-        }
-        if self.page == Page::Settings && settings_privacy_rect().contains(x, y) {
-            self.toggle_machine_id()?;
-            return Ok(());
-        }
-        if self.page == Page::History {
-            for index in 0..self.snapshot.recent_events.len().min(10) {
-                if history_row_rect(index).contains(x, y) {
+        match self.page {
+            Page::Profile => {
+                let profile = self.layout.profile_layout(self.scroll);
+                if profile.machine_id_toggle.contains(x, y) {
+                    self.toggle_machine_id()?;
+                }
+            }
+            Page::Settings => {
+                let settings = self.layout.settings_layout(self.scroll);
+                if settings.theme_button.contains(x, y) {
+                    self.toggle_theme()?;
+                    return Ok(());
+                }
+                if settings.privacy_toggle.contains(x, y) {
+                    self.toggle_machine_id()?;
+                }
+            }
+            Page::History => {
+                let list = self
+                    .layout
+                    .history_layout(self.scroll, self.snapshot.recent_events.len());
+                if let Some(index) = list.row_at(x, y) {
                     self.selected_event = index;
                     self.redraw_all()?;
-                    return Ok(());
                 }
             }
-        }
-        if self.page == Page::Incidents {
-            for index in 0..self.snapshot.incidents.len().min(6) {
-                if incident_row_rect(index).contains(x, y) {
+            Page::Incidents => {
+                let list = self
+                    .layout
+                    .incident_layout(self.scroll, self.snapshot.incidents.len());
+                if let Some(index) = list.row_at(x, y) {
                     self.selected_incident = index;
                     self.redraw_all()?;
-                    return Ok(());
                 }
             }
+            _ => {}
         }
         Ok(())
     }
@@ -507,22 +671,69 @@ impl X11Connection {
         }
     }
 
-    fn move_selection(&mut self, delta: i32) -> Result<()> {
+    fn clamp_scroll(&mut self) {
+        let maximum = self.layout.max_scroll(self.page, &self.snapshot);
+        self.scroll = self.scroll.clamp(0, maximum);
+    }
+
+    fn scroll_by(&mut self, delta: i32) -> Result<()> {
+        let maximum = self.layout.max_scroll(self.page, &self.snapshot);
+        let next = (self.scroll + delta).clamp(0, maximum);
+        if next != self.scroll {
+            self.scroll = next;
+            self.redraw_all()?;
+        }
+        Ok(())
+    }
+
+    fn move_selection_or_scroll(&mut self, delta: i32) -> Result<()> {
         match self.page {
             Page::History if !self.snapshot.recent_events.is_empty() => {
-                let maximum = self.snapshot.recent_events.len().min(10) - 1;
-                self.selected_event =
-                    (self.selected_event as i32 + delta).clamp(0, maximum as i32) as usize;
+                let maximum = self.snapshot.recent_events.len() - 1;
+                let next = (self.selected_event as i32 + delta).clamp(0, maximum as i32) as usize;
+                self.selected_event = next;
+                self.ensure_row_visible(next, Page::History)?;
                 self.redraw_all()?;
             }
             Page::Incidents if !self.snapshot.incidents.is_empty() => {
-                let maximum = self.snapshot.incidents.len().min(6) - 1;
-                self.selected_incident =
+                let maximum = self.snapshot.incidents.len() - 1;
+                let next =
                     (self.selected_incident as i32 + delta).clamp(0, maximum as i32) as usize;
+                self.selected_incident = next;
+                self.ensure_row_visible(next, Page::Incidents)?;
                 self.redraw_all()?;
             }
-            _ => {}
+            _ => self.scroll_by(delta * 42)?,
         }
+        Ok(())
+    }
+
+    fn ensure_row_visible(&mut self, index: usize, page: Page) -> Result<()> {
+        let (list, row) = match page {
+            Page::History => {
+                let list = self
+                    .layout
+                    .history_layout(self.scroll, self.snapshot.recent_events.len());
+                let row = list.row_rect(index);
+                (list, row)
+            }
+            Page::Incidents => {
+                let list = self
+                    .layout
+                    .incident_layout(self.scroll, self.snapshot.incidents.len());
+                let row = list.row_rect(index);
+                (list, row)
+            }
+            _ => return Ok(()),
+        };
+        let list_top = list.list.y + list.header_h;
+        let list_bottom = list.list.bottom();
+        if row.y < list_top {
+            self.scroll -= list_top - row.y;
+        } else if row.bottom() > list_bottom {
+            self.scroll += row.bottom() - list_bottom;
+        }
+        self.clamp_scroll();
         Ok(())
     }
 
@@ -557,18 +768,30 @@ impl X11Connection {
             self.show_machine_id,
             self.selected_event,
             self.selected_incident,
+            self.scroll,
+            &self.layout,
         );
-        self.put_image(0, 0, WIDTH as usize, HEIGHT as usize)
+        let width = self.canvas.width();
+        let height = self.canvas.height();
+        self.put_image(0, 0, width, height)
     }
 
-    fn create_window(&mut self, visual: u32, black_pixel: u32) -> Result<()> {
+    fn create_window(
+        &mut self,
+        visual: u32,
+        black_pixel: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> Result<()> {
         let mut data = Vec::new();
         data.extend_from_slice(&self.window.to_le_bytes());
         data.extend_from_slice(&self.root_window.to_le_bytes());
-        data.extend_from_slice(&0i16.to_le_bytes());
-        data.extend_from_slice(&0i16.to_le_bytes());
-        data.extend_from_slice(&(WIDTH as u16).to_le_bytes());
-        data.extend_from_slice(&(HEIGHT as u16).to_le_bytes());
+        data.extend_from_slice(&(x as i16).to_le_bytes());
+        data.extend_from_slice(&(y as i16).to_le_bytes());
+        data.extend_from_slice(&(width as u16).to_le_bytes());
+        data.extend_from_slice(&(height as u16).to_le_bytes());
         data.extend_from_slice(&0u16.to_le_bytes());
         data.extend_from_slice(&1u16.to_le_bytes());
         data.extend_from_slice(&visual.to_le_bytes());
@@ -576,6 +799,29 @@ impl X11Connection {
         data.extend_from_slice(&black_pixel.to_le_bytes());
         data.extend_from_slice(&(1u32 | 4u32 | 0x8000u32 | 0x20000u32).to_le_bytes());
         self.send_request(1, &data)
+    }
+
+    fn set_size_hints(&mut self) -> Result<()> {
+        let property = self.intern_atom("WM_NORMAL_HINTS")?;
+        let type_atom = self.intern_atom("WM_SIZE")?;
+        let mut data = Vec::new();
+        data.extend_from_slice(&self.window.to_le_bytes());
+        data.extend_from_slice(&property.to_le_bytes());
+        data.extend_from_slice(&type_atom.to_le_bytes());
+        data.extend_from_slice(&32u32.to_le_bytes());
+        data.extend_from_slice(&18u32.to_le_bytes());
+        let flags: u32 = 8 | 16;
+        data.extend_from_slice(&flags.to_le_bytes());
+        data.extend_from_slice(&0i32.to_le_bytes());
+        data.extend_from_slice(&0i32.to_le_bytes());
+        data.extend_from_slice(&(self.window_width as u32).to_le_bytes());
+        data.extend_from_slice(&(self.window_height as u32).to_le_bytes());
+        data.extend_from_slice(&(MIN_WIDTH as u32).to_le_bytes());
+        data.extend_from_slice(&(MIN_HEIGHT as u32).to_le_bytes());
+        for _ in 0..11 {
+            data.extend_from_slice(&0u32.to_le_bytes());
+        }
+        self.send_request(18, &data)
     }
 
     fn create_gc(&mut self) -> Result<()> {
@@ -635,6 +881,37 @@ impl X11Connection {
             )));
         }
         Ok(u32::from_le_bytes(reply[8..12].try_into().unwrap()))
+    }
+
+    fn get_property(&mut self, window: u32, property: u32) -> Result<Option<Vec<u8>>> {
+        let mut data = Vec::new();
+        data.extend_from_slice(&window.to_le_bytes());
+        data.extend_from_slice(&property.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&1024u32.to_le_bytes());
+        self.send_request(20, &data)?;
+        let mut reply = [0u8; 32];
+        self.stream
+            .read_exact(&mut reply)
+            .map_err(|error| Error::io("failed to read X11 property reply", error))?;
+        if (reply[0] & 0x7f) != 1 {
+            return Ok(None);
+        }
+        let format = reply[1];
+        let extra_words = u32::from_le_bytes(reply[4..8].try_into().unwrap()) as usize;
+        let value_length = u32::from_le_bytes(reply[16..20].try_into().unwrap()) as usize;
+        let mut payload = vec![0u8; extra_words * 4];
+        if extra_words > 0 {
+            self.stream
+                .read_exact(&mut payload)
+                .map_err(|error| Error::io("failed to read X11 property payload", error))?;
+        }
+        if format != 8 {
+            return Ok(None);
+        }
+        payload.truncate(value_length.min(payload.len()));
+        Ok(Some(payload))
     }
 
     fn map_window(&mut self) -> Result<()> {
@@ -859,5 +1136,65 @@ mod tests {
         assert_eq!(green[255], 0x00ff00);
         assert_eq!(blue[255], 0x0000ff);
         assert_eq!(red[128] | green[64] | blue[32], 0x804020);
+    }
+
+    #[test]
+    fn display_info_reads_screen_dimensions() {
+        let mut response = vec![0u8; 80];
+        response[0] = 1;
+        response[12..16].copy_from_slice(&0x0040_0000u32.to_le_bytes());
+        response[28] = 1;
+        response[29] = 0;
+        let screen = 40usize;
+        response[screen..screen + 4].copy_from_slice(&0x1234u32.to_le_bytes());
+        response[screen + 12..screen + 16].copy_from_slice(&0u32.to_le_bytes());
+        response[screen + 20..screen + 22].copy_from_slice(&1920u16.to_le_bytes());
+        response[screen + 22..screen + 24].copy_from_slice(&1080u16.to_le_bytes());
+        response[screen + 24..screen + 26].copy_from_slice(&510u16.to_le_bytes());
+        response[screen + 26..screen + 28].copy_from_slice(&287u16.to_le_bytes());
+        response[screen + 32..screen + 36].copy_from_slice(&0x21u32.to_le_bytes());
+        response[screen + 38] = 24;
+        response[screen + 39] = 0;
+        let info = parse_display_info(&response).unwrap();
+        assert_eq!(info.screen_width, 1920);
+        assert_eq!(info.screen_height, 1080);
+        assert_eq!(info.screen_width_mm, 510);
+        assert_eq!(info.screen_height_mm, 287);
+        assert_eq!(info.root_window, 0x1234);
+    }
+
+    #[test]
+    fn scale_and_initial_window_size_are_screen_aware() {
+        let display = DisplayInfo {
+            resource_base: 0,
+            root_window: 0,
+            black_pixel: 0,
+            root_visual: 0,
+            root_depth: 24,
+            bits_per_pixel: 32,
+            red_mask: 0xff0000,
+            green_mask: 0x00ff00,
+            blue_mask: 0x0000ff,
+            screen_width: 1920,
+            screen_height: 1080,
+            screen_width_mm: 380,
+            screen_height_mm: 214,
+        };
+        assert_eq!(compute_scale(&display, None), 1.25);
+        assert_eq!(compute_scale(&display, Some(96.0)), 1.0);
+        assert_eq!(compute_scale(&display, Some(192.0)), 1.5);
+        let (width, height) = initial_window_size(1920, 1080);
+        assert_eq!((width, height), (1440, 900));
+        let (width, height) = initial_window_size(800, 600);
+        assert_eq!((width, height), (680, 510));
+        let (width, height) = initial_window_size(0, 0);
+        assert_eq!((width, height), (1440, 900));
+    }
+
+    #[test]
+    fn xft_dpi_property_is_parsed() {
+        assert_eq!(parse_xft_dpi(b"Xft.dpi:\t120\n"), Some(120.0));
+        assert_eq!(parse_xft_dpi(b"Xft.dpi: 144"), Some(144.0));
+        assert_eq!(parse_xft_dpi(b"other: 1"), None);
     }
 }

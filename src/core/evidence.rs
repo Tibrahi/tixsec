@@ -274,6 +274,14 @@ impl EvidenceChain {
     }
 
     pub fn verify(&self, records: &[EventRecord]) -> Result<EvidenceVerificationReport> {
+        self.verify_with_retention(records, 1)
+    }
+
+    pub fn verify_with_retention(
+        &self,
+        records: &[EventRecord],
+        retention_start_sequence: u64,
+    ) -> Result<EvidenceVerificationReport> {
         let entries = read_chain_entries(&self.path)?;
         let mut issues = Vec::new();
         let mut chain_continuity_valid = true;
@@ -281,16 +289,21 @@ impl EvidenceChain {
             chain_continuity_valid = false;
             issues.push(issue);
         }
+        let start = retention_start_sequence.max(1);
+        let retained_entries = entries
+            .iter()
+            .filter(|entry| entry.event_sequence >= start)
+            .collect::<Vec<_>>();
         let mut event_match_valid = true;
-        if entries.len() != records.len() {
+        if retained_entries.len() != records.len() {
             event_match_valid = false;
             issues.push(format!(
-                "chain has {} records but event store has {}",
-                entries.len(),
+                "chain has {} retained records but event store has {}",
+                retained_entries.len(),
                 records.len()
             ));
         }
-        for (index, entry) in entries.iter().enumerate() {
+        for (index, entry) in retained_entries.iter().enumerate() {
             if let Some(record) = records.get(index) {
                 let mut match_issues = Vec::new();
                 verify_entry_matches_record(entry, record, &mut match_issues);
@@ -322,8 +335,9 @@ pub fn verify_store_and_chain(
     loop {
         let store = EventStore::open_read_only(events_path)?;
         let records = store.read_all()?;
+        let retention_start = crate::core::events::retention_start(events_path)?;
         let chain = EvidenceChain::new(chain_path.to_path_buf());
-        let report = chain.verify(&records)?;
+        let report = chain.verify_with_retention(&records, retention_start)?;
         if report.valid()
             || !report.chain_continuity_valid
             || report.chain_records == report.event_records
@@ -516,8 +530,9 @@ impl EvidenceExporter {
         }
         let store = EventStore::open_read_only(&events_path)?;
         let records = store.read_all()?;
+        let retention_start = crate::core::events::retention_start(&events_path)?;
         let chain = EvidenceChain::new(chain_path);
-        let report = chain.verify(&records)?;
+        let report = chain.verify_with_retention(&records, retention_start)?;
         let events_bytes = fs::read(&events_path)
             .map_err(|error| Error::io("failed to read exported event store", error))?;
         let chain_bytes = fs::read(chain.path())

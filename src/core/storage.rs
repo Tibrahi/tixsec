@@ -1,7 +1,7 @@
 use crate::core::error::{Error, Result};
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use crate::platform;
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -29,6 +29,8 @@ impl StatePaths {
             PathBuf::from(state_home).join("tixsec")
         } else if let Some(home) = std::env::var_os("HOME") {
             PathBuf::from(home).join(".local/state/tixsec")
+        } else if let Some(profile) = std::env::var_os("USERPROFILE") {
+            PathBuf::from(profile).join("AppData/Local/tixsec")
         } else {
             return Err(Error::storage(
                 "unable to determine a local TIXSEC state directory",
@@ -62,13 +64,13 @@ impl StatePaths {
                 if !metadata.is_dir() {
                     return Err(Error::storage("TIXSEC state path is not a directory"));
                 }
-                fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700))
+                platform::set_private_dir(&self.root)
                     .map_err(|error| Error::io("failed to secure TIXSEC state directory", error))?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                DirBuilder::new()
+                let mut builder = platform::dir_builder_private();
+                builder
                     .recursive(true)
-                    .mode(0o700)
                     .create(&self.root)
                     .map_err(|error| Error::io("failed to create TIXSEC state directory", error))?;
             }
@@ -96,9 +98,9 @@ pub fn write_atomic_with_mode(path: &Path, contents: &str, mode: u32) -> Result<
     let parent = path
         .parent()
         .ok_or_else(|| Error::storage("local state path has no parent directory"))?;
-    DirBuilder::new()
+    let mut builder = platform::dir_builder_private();
+    builder
         .recursive(true)
-        .mode(0o700)
         .create(parent)
         .map_err(|error| Error::io("failed to create local state directory", error))?;
 
@@ -116,11 +118,10 @@ pub fn write_atomic_with_mode(path: &Path, contents: &str, mode: u32) -> Result<
     );
     let temporary_path = parent.join(temporary_name);
     let write_result = (|| -> Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(mode)
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        platform::apply_file_mode(&mut options, mode);
+        let mut file = options
             .open(&temporary_path)
             .map_err(|error| Error::io("failed to create temporary local state file", error))?;
         file.write_all(contents.as_bytes())
@@ -150,9 +151,9 @@ pub fn write_binary_atomic_with_mode(path: &Path, contents: &[u8], mode: u32) ->
     let parent = path
         .parent()
         .ok_or_else(|| Error::storage("local state path has no parent directory"))?;
-    DirBuilder::new()
+    let mut builder = platform::dir_builder_with_mode(0o755);
+    builder
         .recursive(true)
-        .mode(0o755)
         .create(parent)
         .map_err(|error| Error::io("failed to create output directory", error))?;
     let unique = SystemTime::now()
@@ -168,11 +169,10 @@ pub fn write_binary_atomic_with_mode(path: &Path, contents: &[u8], mode: u32) ->
         unique
     ));
     let result = (|| -> Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(mode)
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        platform::apply_file_mode(&mut options, mode);
+        let mut file = options
             .open(&temporary_path)
             .map_err(|error| Error::io("failed to create temporary output file", error))?;
         file.write_all(contents)
@@ -216,10 +216,18 @@ pub fn current_effective_uid() -> Result<Option<u32>> {
 pub fn state_owner_uid(path: &Path) -> Result<Option<u32>> {
     let metadata = fs::metadata(path)
         .map_err(|error| Error::io("failed to inspect state directory ownership", error))?;
-    use std::os::unix::fs::MetadataExt;
-    Ok(Some(metadata.uid()))
+    #[cfg(unix)]
+    {
+        Ok(Some(platform::metadata_uid(&metadata)))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        Ok(None)
+    }
 }
 
+#[cfg(target_os = "linux")]
 fn effective_uid() -> Result<Option<u32>> {
     let status = std::fs::read_to_string("/proc/self/status")
         .map_err(|error| Error::io("failed to read process identity", error))?;
@@ -231,5 +239,10 @@ fn effective_uid() -> Result<Option<u32>> {
             return Ok(effective);
         }
     }
+    Ok(None)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn effective_uid() -> Result<Option<u32>> {
     Ok(None)
 }

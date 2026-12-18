@@ -5,10 +5,47 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
 const EVENT_FORMAT: &str = "tixsec-event-v1";
 const FIELD_COUNT: usize = 15;
+const RETENTION_FORMAT: &str = "tixsec-retention-v1";
+const RETENTION_FIELD_COUNT: usize = 6;
+const LOCK_EX: i32 = 2;
+const LOCK_UN: i32 = 8;
+
+extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+}
+
+fn last_sequence_in_file(file: &mut File) -> u64 {
+    let Ok(length) = file.metadata().map(|metadata| metadata.len()) else {
+        return 0;
+    };
+    if length == 0 {
+        return 0;
+    }
+    let start = length.saturating_sub(65_536);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return 0;
+    }
+    let mut buffer = Vec::new();
+    if file.read_to_end(&mut buffer).is_err() {
+        return 0;
+    }
+    let text = String::from_utf8_lossy(&buffer);
+    for line in text.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(RETENTION_FORMAT) {
+            continue;
+        }
+        if let Ok(record) = parse_event_line(trimmed) {
+            return record.sequence;
+        }
+    }
+    0
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EventInput {
@@ -117,8 +154,77 @@ pub struct EventStoreStatus {
     pub path: PathBuf,
     pub record_count: u64,
     pub last_sequence: Option<u64>,
+    pub retention_start_sequence: Option<u64>,
     pub valid: bool,
     pub issues: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RetentionHeader {
+    pub start_sequence: u64,
+    pub pruned_count: u64,
+    pub last_pruned_sequence: u64,
+    pub last_pruned_integrity: String,
+}
+
+impl RetentionHeader {
+    fn payload(&self) -> String {
+        format!(
+            "{RETENTION_FORMAT}\t{}\t{}\t{}\t{}",
+            self.start_sequence,
+            self.pruned_count,
+            self.last_pruned_sequence,
+            self.last_pruned_integrity
+        )
+    }
+
+    pub fn render_line(&self) -> String {
+        format!(
+            "{}\tsha256:{}",
+            self.payload(),
+            sha256_hex(self.payload().as_bytes())
+        )
+    }
+
+    pub fn parse_line(line: &str) -> Result<Option<Self>> {
+        if !line.starts_with(RETENTION_FORMAT) {
+            return Ok(None);
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() != RETENTION_FIELD_COUNT {
+            return Err(Error::storage(
+                "retention header has an invalid field count",
+            ));
+        }
+        let payload = fields[..RETENTION_FIELD_COUNT - 1].join("\t");
+        let expected = format!("sha256:{}", sha256_hex(payload.as_bytes()));
+        if fields[RETENTION_FIELD_COUNT - 1] != expected {
+            return Err(Error::storage(
+                "retention header integrity checksum mismatch",
+            ));
+        }
+        Ok(Some(RetentionHeader {
+            start_sequence: fields[1]
+                .parse::<u64>()
+                .map_err(|_| Error::storage("retention start sequence is invalid"))?,
+            pruned_count: fields[2]
+                .parse::<u64>()
+                .map_err(|_| Error::storage("retention pruned count is invalid"))?,
+            last_pruned_sequence: fields[3]
+                .parse::<u64>()
+                .map_err(|_| Error::storage("retention last pruned sequence is invalid"))?,
+            last_pruned_integrity: fields[4].to_owned(),
+        }))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RetentionReport {
+    pub pruned: u64,
+    pub kept: u64,
+    pub archive_path: Option<PathBuf>,
+    pub start_sequence: u64,
+    pub cutoff_unix: u64,
 }
 
 #[derive(Debug)]
@@ -153,42 +259,60 @@ impl EventStore {
     }
 
     pub fn append(&mut self, input: EventInput) -> Result<EventRecord> {
-        let sequence = self
-            .last_sequence
-            .checked_add(1)
-            .ok_or_else(|| Error::storage("event sequence exhausted"))?;
-        let event_id = stable_event_id(sequence);
-        let payload = input.payload(sequence, &event_id);
-        let integrity = format!("sha256:{}", sha256_hex(payload.as_bytes()));
-        let record = EventRecord {
-            sequence,
-            event_id,
-            category: input.category,
-            source: input.source,
-            observed_unix: input.observed_unix,
-            collected_unix: input.collected_unix,
-            quality: input.quality,
-            actor: input.actor,
-            process: input.process,
-            resource: input.resource,
-            operation: input.operation,
-            result: input.result,
-            original: input.original,
-            integrity,
-        };
-        let mut line = record.render_line();
-        line.push('\n');
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| Error::io("failed to create event store directory", error))?;
+        }
         let mut file = OpenOptions::new()
+            .read(true)
             .create(true)
             .append(true)
             .mode(0o600)
             .open(&self.path)
             .map_err(|error| Error::io("failed to open event store for append", error))?;
-        file.write_all(line.as_bytes())
-            .map_err(|error| Error::io("failed to append event record", error))?;
-        file.sync_all()
-            .map_err(|error| Error::io("failed to flush event record", error))?;
-        self.last_sequence = sequence;
+        let fd = file.as_raw_fd();
+        let locked = unsafe { flock(fd, LOCK_EX) };
+        if locked != 0 {
+            return Err(Error::storage("failed to lock event store for append"));
+        }
+        let result = (|| -> Result<EventRecord> {
+            let file_last = last_sequence_in_file(&mut file);
+            let sequence = file_last
+                .max(self.last_sequence)
+                .checked_add(1)
+                .ok_or_else(|| Error::storage("event sequence exhausted"))?;
+            let event_id = stable_event_id(sequence);
+            let payload = input.payload(sequence, &event_id);
+            let integrity = format!("sha256:{}", sha256_hex(payload.as_bytes()));
+            let record = EventRecord {
+                sequence,
+                event_id,
+                category: input.category,
+                source: input.source,
+                observed_unix: input.observed_unix,
+                collected_unix: input.collected_unix,
+                quality: input.quality,
+                actor: input.actor,
+                process: input.process,
+                resource: input.resource,
+                operation: input.operation,
+                result: input.result,
+                original: input.original,
+                integrity,
+            };
+            let mut line = record.render_line();
+            line.push('\n');
+            file.write_all(line.as_bytes())
+                .map_err(|error| Error::io("failed to append event record", error))?;
+            file.sync_all()
+                .map_err(|error| Error::io("failed to flush event record", error))?;
+            Ok(record)
+        })();
+        unsafe {
+            let _ = flock(fd, LOCK_UN);
+        }
+        let record = result?;
+        self.last_sequence = record.sequence;
         self.record_count += 1;
         self.seen_event_ids.insert(record.event_id.clone());
         Ok(record)
@@ -239,6 +363,7 @@ impl EventStore {
             path: self.path.clone(),
             record_count: self.record_count,
             last_sequence: (self.record_count > 0).then_some(self.last_sequence),
+            retention_start_sequence: retention_start(&self.path).ok().filter(|start| *start > 1),
             valid: true,
             issues: Vec::new(),
         }
@@ -248,6 +373,7 @@ impl EventStore {
         let mut issues = Vec::new();
         let mut record_count = 0u64;
         let mut expected_sequence = 1u64;
+        let mut retention_start_sequence = None;
         let mut last_sequence = None;
         let mut seen_ids = HashSet::new();
         let file_exists = self.path.exists();
@@ -259,7 +385,34 @@ impl EventStore {
                 let line = line.map_err(|error| {
                     Error::io("failed to read event store during verification", error)
                 })?;
-                if line.trim().is_empty() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.starts_with(RETENTION_FORMAT) {
+                    if record_count > 0 || retention_start_sequence.is_some() {
+                        issues.push(format!(
+                            "line {}: retention header must be the first record",
+                            line_number + 1
+                        ));
+                        continue;
+                    }
+                    match RetentionHeader::parse_line(trimmed) {
+                        Ok(Some(header)) => {
+                            if header.start_sequence == 0 {
+                                issues.push(format!(
+                                    "line {}: retention start sequence must be positive",
+                                    line_number + 1
+                                ));
+                            }
+                            expected_sequence = header.start_sequence.max(1);
+                            retention_start_sequence = Some(expected_sequence);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            issues.push(format!("line {}: {error}", line_number + 1));
+                        }
+                    }
                     continue;
                 }
                 match parse_event_line(&line) {
@@ -310,6 +463,7 @@ impl EventStore {
             path: self.path.clone(),
             record_count,
             last_sequence,
+            retention_start_sequence,
             valid: issues.is_empty(),
             issues,
         })
@@ -325,7 +479,7 @@ impl EventStore {
         let mut records = Vec::new();
         for line in reader.lines() {
             let line = line.map_err(|error| Error::io("failed to read event store", error))?;
-            if line.trim().is_empty() {
+            if line.trim().is_empty() || line.starts_with(RETENTION_FORMAT) {
                 continue;
             }
             records.push(parse_event_line(&line)?);
@@ -388,6 +542,9 @@ impl EventStore {
                     continue;
                 }
                 let text = String::from_utf8_lossy(line);
+                if text.trim().is_empty() || text.starts_with(RETENTION_FORMAT) {
+                    continue;
+                }
                 let record = parse_event_line(&text)?;
                 if predicate(&record) {
                     matching.push(record);
@@ -429,7 +586,7 @@ impl EventStore {
         }
         let mut records = Vec::new();
         for line in lines {
-            if line.trim().is_empty() {
+            if line.trim().is_empty() || line.starts_with(RETENTION_FORMAT) {
                 continue;
             }
             records.push(parse_event_line(line)?);
@@ -490,6 +647,122 @@ fn recover_partial_tail(path: &Path) -> Result<()> {
 
 pub fn stable_event_id(sequence: u64) -> String {
     format!("tixsec-event-{sequence:020}")
+}
+
+pub fn retention_start(path: &Path) -> Result<u64> {
+    if !path.exists() {
+        return Ok(1);
+    }
+    let file = File::open(path)
+        .map_err(|error| Error::io("failed to open event store for retention inspection", error))?;
+    let reader = BufReader::new(file);
+    for line in reader.lines() {
+        let line = line.map_err(|error| Error::io("failed to read event store header", error))?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(header) = RetentionHeader::parse_line(trimmed)? {
+            return Ok(header.start_sequence.max(1));
+        }
+        return Ok(1);
+    }
+    Ok(1)
+}
+
+pub fn compact_store(
+    path: &Path,
+    cutoff_unix: u64,
+    keep_sequences: &HashSet<u64>,
+    keep_ids: &HashSet<String>,
+    now: u64,
+) -> Result<RetentionReport> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| Error::io("failed to read event store for retention", error))?;
+    let mut kept_lines: Vec<String> = Vec::new();
+    let mut pruned_lines: Vec<String> = Vec::new();
+    let mut kept_sequences: Vec<u64> = Vec::new();
+    let mut last_pruned_sequence = 0u64;
+    let mut last_pruned_integrity = String::new();
+    let mut existing_header = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(header) = RetentionHeader::parse_line(trimmed)? {
+            existing_header = Some(header);
+            continue;
+        }
+        let record = parse_event_line(trimmed)?;
+        let protected = record.collected_unix >= cutoff_unix
+            || keep_sequences.contains(&record.sequence)
+            || keep_ids.contains(&record.event_id)
+            || matches!(
+                record.category.as_str(),
+                "detection" | "correlation" | "enforcement" | "incident"
+            );
+        if protected {
+            kept_sequences.push(record.sequence);
+            kept_lines.push(trimmed.to_owned());
+        } else {
+            last_pruned_sequence = record.sequence;
+            last_pruned_integrity = record.integrity.clone();
+            pruned_lines.push(trimmed.to_owned());
+        }
+    }
+    let current_start = existing_header
+        .as_ref()
+        .map(|header| header.start_sequence)
+        .unwrap_or(1);
+    if pruned_lines.is_empty() {
+        return Ok(RetentionReport {
+            pruned: 0,
+            kept: kept_lines.len() as u64,
+            archive_path: None,
+            start_sequence: current_start,
+            cutoff_unix,
+        });
+    }
+    let start_sequence = kept_sequences
+        .iter()
+        .copied()
+        .min()
+        .unwrap_or_else(|| last_pruned_sequence.saturating_add(1));
+    let archive_dir = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("archive");
+    std::fs::create_dir_all(&archive_dir)
+        .map_err(|error| Error::io("failed to create event archive directory", error))?;
+    let archive_path = archive_dir.join(format!("events-{now}.log"));
+    let mut archive_contents = String::new();
+    for line in &pruned_lines {
+        archive_contents.push_str(line);
+        archive_contents.push('\n');
+    }
+    crate::core::storage::write_atomic_with_mode(&archive_path, &archive_contents, 0o600)?;
+    let header = RetentionHeader {
+        start_sequence,
+        pruned_count: pruned_lines.len() as u64,
+        last_pruned_sequence,
+        last_pruned_integrity,
+    };
+    let mut output = String::new();
+    output.push_str(&header.render_line());
+    output.push('\n');
+    for line in &kept_lines {
+        output.push_str(line);
+        output.push('\n');
+    }
+    crate::core::storage::write_atomic_with_mode(path, &output, 0o600)?;
+    Ok(RetentionReport {
+        pruned: pruned_lines.len() as u64,
+        kept: kept_lines.len() as u64,
+        archive_path: Some(archive_path),
+        start_sequence,
+        cutoff_unix,
+    })
 }
 
 fn parse_event_line(line: &str) -> Result<EventRecord> {

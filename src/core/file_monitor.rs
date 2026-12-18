@@ -64,6 +64,7 @@ pub struct FileCollector {
     observation_sequence: u64,
     inotify_fd: i32,
     watch_paths: BTreeMap<i32, PathBuf>,
+    monitor_access: bool,
 }
 
 impl FileCollector {
@@ -75,7 +76,12 @@ impl FileCollector {
             observation_sequence: 0,
             inotify_fd,
             watch_paths: BTreeMap::new(),
+            monitor_access: false,
         }
+    }
+
+    pub fn set_monitor_access(&mut self, enabled: bool) {
+        self.monitor_access = enabled;
     }
 
     pub fn update_targets(&mut self, targets: &[PathBuf]) {
@@ -402,7 +408,11 @@ impl FileCollector {
             } else if record.mask & (IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE) != 0 {
                 "file_change_event_observed"
             } else if record.mask & IN_ACCESS != 0 {
-                continue;
+                if self.monitor_access {
+                    "file_access_observed"
+                } else {
+                    continue;
+                }
             } else {
                 continue;
             };

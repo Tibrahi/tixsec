@@ -1,10 +1,17 @@
+use crate::core::attempts::{detect_changing_usernames, ingest_from_events, load_attempts};
 use crate::core::auth::investigate_failed_authentication;
+use crate::core::backup;
+use crate::core::baselines;
 use crate::core::config::Config;
 use crate::core::detection::RuleSet;
 use crate::core::enforcement::{EnforcementManager, EnforcementPolicy};
 use crate::core::error::{Error, Result};
+use crate::core::evaluation;
 use crate::core::events::{render_event_summary, EventRecord, EventStore};
 use crate::core::evidence::{verify_store_and_chain, EvidenceExporter};
+use crate::core::file_inspection::{
+    bad_hashes_path, inspect_directory, inspect_file, load_bad_hashes,
+};
 use crate::core::humanize::{
     actor_label, category_label, collector_label, confidence_label, event_description, event_title,
     gap_label, is_activity_feed_event, operation_label, process_label, resource_label,
@@ -14,8 +21,12 @@ use crate::core::incident::{
     reconstruct_incident, render_incident_report, IncidentStatus, IncidentStore,
 };
 use crate::core::lifecycle::{Application, ProtectionState};
+use crate::core::maintenance::{compact_retention, store_statuses};
+use crate::core::network_block;
+use crate::core::operator_auth;
 use crate::core::network_policy::NetworkPolicy;
 use crate::core::profile::{AdministratorProfile, MachineProfile, PRODUCT_NAME, PRODUCT_VERSION};
+use crate::core::recovery;
 use crate::core::release::{create_package, default_package_path};
 use crate::core::sentinel::{SentinelEngine, SentinelSupervisor};
 use crate::core::service::ServiceManager;
@@ -41,6 +52,24 @@ Everyday use:
   tixsec doctor             Full local diagnostics
   tixsec selftest           Run non-destructive internal security self-tests
   tixsec maintenance        Storage and maintenance view
+  tixsec maintenance compact --yes
+  tixsec protect            Protection status and baselines
+  tixsec protect auth on|off Require native OS authentication for sensitive actions
+  tixsec operator verify    Verify the current operator through native OS authentication
+  tixsec protect baseline add <path>
+  tixsec protect baseline verify
+  tixsec protect startup baseline
+  tixsec protect network baseline
+  tixsec protect backup add <name> <manifest>
+  tixsec protect backup verify [name]
+  tixsec protect scan <path>
+  tixsec monitor            Monitoring status and gaps
+  tixsec attempts [count]   Sign-in attempt history and patterns
+  tixsec logs [count]       Plain-language security records
+  tixsec block <ip> --yes   Apply a verified reversible network block
+  tixsec unblock <ip> --yes Remove a network block
+  tixsec network blocks     List active network blocks
+  tixsec install            Install TIXSEC as a native system service
   tixsec gui                Open native graphical dashboard
   tixsec dashboard          Clean terminal dashboard view
   tixsec activity           Recent security activity
@@ -68,11 +97,15 @@ System startup:
   sudo tixsec disable       Remove native systemd service
   tixsec package [file.tar] Create a native release archive
 
-Local tests:
+Local tests (simulation uses temporary storage only):
   tixsec test               Choose a local test
   tixsec test system        Check that TIXSEC is installed and working
-  tixsec test login         Test device sign-in detection without signing out
-  tixsec test file          Test protected file create/read/update/delete detection
+  tixsec test login         Start a simulated sign-in test without signing out
+  tixsec test file          Run a simulated protected file test
+  tixsec test evaluate      Run the deterministic protection evaluation suite
+  tixsec test logout        End the simulated sign-in session
+  tixsec test stop          Stop the test session and clear simulated data
+  tixsec test show          Show simulated test events and incidents
 
 Advanced commands:
   tixsec details            Full technical status
@@ -98,7 +131,7 @@ Notes:
   Protection remains DEGRADED until all required security phases are done.";
 
 pub fn run(arguments: &[String]) -> Result<u8> {
-    if arguments.len() > 3 {
+    if arguments.len() > 5 {
         return Err(Error::invalid_argument("too many arguments"));
     }
     let command = arguments.first().map(String::as_str).unwrap_or("help");
@@ -186,6 +219,76 @@ pub fn run(arguments: &[String]) -> Result<u8> {
         }
         "test" if arguments.len() == 2 && arguments[1] == "file" => {
             local_tests::run_file_test()?;
+            0
+        }
+        "test" if arguments.len() == 2 && arguments[1] == "logout" => {
+            local_tests::run_test_logout()?;
+            0
+        }
+        "test" if arguments.len() == 2 && arguments[1] == "stop" => {
+            local_tests::run_test_stop()?;
+            0
+        }
+        "test" if arguments.len() == 2 && arguments[1] == "show" => {
+            local_tests::run_test_show()?;
+            0
+        }
+        "test" if arguments.len() == 2 && arguments[1] == "evaluate" => {
+            let report = evaluation::run_evaluation()?;
+            print!("{}", report.render());
+            let path = evaluation::write_report(&report)?;
+            println!("Report saved: {}", path.display());
+            0
+        }
+        "block"
+            if arguments.len() >= 1
+                && arguments[0] == "block"
+                && !(arguments.len() == 3 && arguments[2] == "--yes") =>
+        {
+            return Err(Error::invalid_argument(
+                "network block requires explicit approval: tixsec block <ip> --yes",
+            ));
+        }
+        "unblock"
+            if arguments.len() >= 1
+                && arguments[0] == "unblock"
+                && !(arguments.len() == 3 && arguments[2] == "--yes") =>
+        {
+            return Err(Error::invalid_argument(
+                "network unblock requires explicit approval: tixsec unblock <ip> --yes",
+            ));
+        }
+        "block" if arguments.len() == 3 && arguments[2] == "--yes" => {
+            let application = Application::new()?;
+            let config = Config::load(&application.paths().config)?;
+            operator_auth::require_operator_if_configured(&config, "network block")?;
+            let block = network_block::block_ip(application.paths(), &arguments[1])?;
+            println!("Network block applied and verified for {}", block.ip);
+            println!("Rollback: tixsec unblock {} --yes", block.ip);
+            0
+        }
+        "unblock" if arguments.len() == 3 && arguments[2] == "--yes" => {
+            let application = Application::new()?;
+            let config = Config::load(&application.paths().config)?;
+            operator_auth::require_operator_if_configured(&config, "network unblock")?;
+            let ip = network_block::unblock_ip(application.paths(), &arguments[1])?;
+            println!("Network block removed for {ip}");
+            0
+        }
+        "network" if arguments.len() == 2 && arguments[1] == "blocks" => {
+            let application = Application::new()?;
+            let blocks = network_block::load_blocks(application.paths())?;
+            if blocks.is_empty() {
+                println!("No active network blocks are recorded.");
+            } else {
+                println!("Active network blocks:");
+                for block in blocks {
+                    println!(
+                        "  {}  {}  created={}  verified={}",
+                        block.ip, block.family, block.created_unix, block.verified
+                    );
+                }
+            }
             0
         }
         "alerts" if arguments.len() == 1 => {
@@ -291,6 +394,59 @@ pub fn run(arguments: &[String]) -> Result<u8> {
         }
         "maintenance" if arguments.len() == 1 => {
             print_maintenance()?;
+            0
+        }
+        "maintenance"
+            if arguments.len() == 3 && arguments[1] == "compact" && arguments[2] == "--yes" =>
+        {
+            run_maintenance_compact()?;
+            0
+        }
+        "install"
+            if arguments.len() == 1 || (arguments.len() == 2 && arguments[1] == "--replace") =>
+        {
+            let replace = arguments.len() == 2;
+            let report = ServiceManager::install(replace)?;
+            print_service_install_report(&report);
+            println!("TIXSEC installed as a native system service.");
+            0
+        }
+        "protect" => {
+            run_protect(arguments)?;
+            0
+        }
+        "operator" if arguments.len() == 2 && arguments[1] == "verify" => {
+            let verification = operator_auth::verify_operator(None)?;
+            println!(
+                "Operator verified through native OS authentication: {} ({})",
+                verification.username, verification.method
+            );
+            0
+        }
+        "monitor" if arguments.len() == 1 => {
+            print_monitor()?;
+            0
+        }
+        "attempts" if arguments.len() == 1 => {
+            print_attempts(20, 3)?;
+            0
+        }
+        "attempts" if arguments.len() == 2 && arguments[1] == "investigate" => {
+            print_attempts(50, 3)?;
+            0
+        }
+        "attempts" if arguments.len() == 2 => {
+            let count = parse_count(&arguments[1], "attempts")?;
+            print_attempts(count, 3)?;
+            0
+        }
+        "logs" if arguments.len() == 1 => {
+            print_history(20)?;
+            0
+        }
+        "logs" if arguments.len() == 2 => {
+            let count = parse_count(&arguments[1], "logs")?;
+            print_history(count)?;
             0
         }
         "events" if arguments.len() == 1 => {
@@ -721,7 +877,82 @@ fn uninstall_local_tixsec() -> Result<()> {
     Ok(())
 }
 
+fn terminal_width() -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        #[repr(C)]
+        struct TerminalWinSize {
+            rows: u16,
+            cols: u16,
+            x_pixel: u16,
+            y_pixel: u16,
+        }
+        extern "C" {
+            fn ioctl(fd: i32, request: u64, ...) -> i32;
+        }
+        const TIOCGWINSZ: u64 = 0x5413;
+        let mut size = TerminalWinSize {
+            rows: 0,
+            cols: 0,
+            x_pixel: 0,
+            y_pixel: 0,
+        };
+        let result = unsafe { ioctl(1, TIOCGWINSZ, &mut size as *mut TerminalWinSize) };
+        if result == 0 && size.cols > 0 {
+            return (size.cols as usize).clamp(40, 160);
+        }
+    }
+    80
+}
+
+fn fit_line(text: &str, max_width: usize) -> String {
+    if max_width < 4 {
+        return String::new();
+    }
+    if text.chars().count() <= max_width {
+        return text.to_owned();
+    }
+    let mut result = text.chars().take(max_width - 3).collect::<String>();
+    result.push_str("...");
+    result
+}
+
+fn wrap_line(text: &str, max_width: usize) -> Vec<String> {
+    if max_width < 8 {
+        return vec![text.to_owned()];
+    }
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if !current.is_empty() {
+            if current.chars().count() + 1 + word.chars().count() <= max_width {
+                current.push(' ');
+                current.push_str(word);
+                continue;
+            }
+            lines.push(std::mem::take(&mut current));
+        }
+        if word.chars().count() <= max_width {
+            current = word.to_owned();
+        } else {
+            let mut chunk = String::new();
+            for character in word.chars() {
+                if chunk.chars().count() + 1 > max_width {
+                    lines.push(std::mem::take(&mut chunk));
+                }
+                chunk.push(character);
+            }
+            current = chunk;
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
 fn print_dashboard() -> Result<()> {
+    let width = terminal_width();
     let mut application = Application::new()?;
     let status = application.status()?;
     let profile = MachineProfile::load(&application.paths().profile).ok();
@@ -744,58 +975,97 @@ fn print_dashboard() -> Result<()> {
     } else {
         "Standard user"
     };
+    let rule = "-".repeat(width.min(100));
     println!("TIXSEC");
     if let Some(profile) = profile.as_ref() {
-        println!("{}  |  {}  |  {}", profile.hostname, account, role);
         println!(
-            "System: {}  |  {}",
-            profile.operating_system_version, profile.kernel_version
+            "{}",
+            fit_line(
+                &format!("{}  |  {}  |  {}", profile.hostname, account, role),
+                width
+            )
+        );
+        println!(
+            "{}",
+            fit_line(
+                &format!(
+                    "System: {}  |  {}",
+                    profile.operating_system_version, profile.kernel_version
+                ),
+                width
+            )
         );
     } else {
         println!("{account}  |  {role}");
     }
-    println!("------------------------------------------------------------");
+    println!("{rule}");
     println!(
-        "Engine: {:<8} Protection: {}",
-        if status.sentinel.running {
-            "RUNNING"
-        } else {
-            "STOPPED"
-        },
-        status.state.label()
+        "{}",
+        fit_line(
+            &format!(
+                "Engine: {:<8} Protection: {}",
+                if status.sentinel.running {
+                    "RUNNING"
+                } else {
+                    "STOPPED"
+                },
+                status.state.label()
+            ),
+            width
+        )
     );
     println!("Events: {event_count:<8} Incidents: {incident_count}");
     if !status.sentinel.reason.is_empty() {
-        println!("Reason: {}", status.sentinel.reason);
+        for line in wrap_line(&format!("Reason: {}", status.sentinel.reason), width) {
+            println!("{line}");
+        }
     }
-    println!("------------------------------------------------------------");
+    println!("{rule}");
     if !status.sentinel.collectors.is_empty() {
         println!("Collectors:");
         for collector in &status.sentinel.collectors {
-            println!(
-                "  {:<24} {:<16} {} records",
-                collector_label(&collector.id),
-                result_label(collector.state.label()),
-                collector.observations
-            );
+            let label = collector_label(&collector.id);
+            let state = result_label(collector.state.label());
+            let records = format!("{} records", collector.observations);
+            let line = if width >= 64 {
+                format!("  {label:<24} {state:<16} {records}")
+            } else {
+                format!("  {label}  |  {state}  |  {records}")
+            };
+            println!("{}", fit_line(&line, width));
         }
     } else if status.installed {
         println!("Collectors: unavailable (engine is not running)");
     }
     if !status.sentinel.monitoring_gaps.is_empty() {
-        println!("------------------------------------------------------------");
+        println!("{rule}");
         println!("Monitoring limits:");
         for gap in status.sentinel.monitoring_gaps.iter().take(4) {
-            println!("  - {}", gap_label(gap));
+            for (index, line) in wrap_line(&gap_label(gap), width.saturating_sub(4))
+                .iter()
+                .enumerate()
+            {
+                if index == 0 {
+                    println!("  - {line}");
+                } else {
+                    println!("    {line}");
+                }
+            }
         }
     }
-    println!("------------------------------------------------------------");
+    println!("{rule}");
     if !status.installed {
         println!("Next: tixsec setup");
     } else if !status.sentinel.running {
         println!("Next: tixsec start");
     } else {
-        println!("Next: tixsec gui  |  tixsec activity  |  tixsec alerts  |  tixsec check");
+        println!(
+            "{}",
+            fit_line(
+                "Next: tixsec gui  |  tixsec activity  |  tixsec alerts  |  tixsec check",
+                width
+            )
+        );
     }
     Ok(())
 }
@@ -803,6 +1073,8 @@ fn print_dashboard() -> Result<()> {
 fn contain_process(identity: &str) -> Result<()> {
     let mut application = Application::new()?;
     ensure_installed(&mut application)?;
+    let config = Config::load(&application.paths().config)?;
+    operator_auth::require_operator_if_configured(&config, "process containment")?;
     let manager = EnforcementManager::new(&application.paths().root);
     let event = manager.contain_process(identity, true)?;
     println!("Process containment verified.");
@@ -814,6 +1086,8 @@ fn contain_process(identity: &str) -> Result<()> {
 fn release_process(identity: &str) -> Result<()> {
     let mut application = Application::new()?;
     ensure_installed(&mut application)?;
+    let config = Config::load(&application.paths().config)?;
+    operator_auth::require_operator_if_configured(&config, "process release")?;
     let manager = EnforcementManager::new(&application.paths().root);
     let event = manager.release_process(identity, true)?;
     println!("Process release and rollback verified.");
@@ -1135,6 +1409,448 @@ fn report_check(name: &str, passed: bool, ok: &str, failed: &str, failures: &mut
     }
 }
 
+fn parse_count(value: &str, label: &str) -> Result<usize> {
+    let count = value.parse::<usize>().map_err(|_| {
+        Error::invalid_argument(format!("{label} count must be a positive integer"))
+    })?;
+    if count == 0 || count > 1000 {
+        return Err(Error::invalid_argument(format!(
+            "{label} count must be between 1 and 1000"
+        )));
+    }
+    Ok(count)
+}
+
+fn run_maintenance_compact() -> Result<()> {
+    let application = Application::new()?;
+    let paths = application.paths();
+    let config = Config::load(&paths.config)?;
+    let summary = compact_retention(paths, config.evidence_retention_days, true)?;
+    println!("Retention window: {} days", summary.retention_days);
+    println!("Retention cutoff (Unix seconds): {}", summary.cutoff_unix);
+    println!("Records pruned: {}", summary.pruned);
+    println!("Records kept: {}", summary.kept);
+    if let Some(archive) = &summary.archive_path {
+        println!("Archive: {}", archive.display());
+    }
+    println!("Retained sequence starts at: {}", summary.start_sequence);
+    Ok(())
+}
+
+fn run_protect(arguments: &[String]) -> Result<()> {
+    let mut application = Application::new()?;
+    application.ensure_required_files()?;
+    let paths = application.paths().clone();
+    match (
+        arguments.get(1).map(String::as_str),
+        arguments.get(2).map(String::as_str),
+    ) {
+        (None, _) | (Some("status"), None) | (Some("list"), None) => print_protect_status(&paths),
+        (Some("auth"), Some("on")) => {
+            let mut config = Config::load(&paths.config)?;
+            config.require_operator_auth = true;
+            config.validate()?;
+            crate::core::storage::write_private_atomic(&paths.config, &config.render())?;
+            println!("Operator OS authentication is required for sensitive actions.");
+            Ok(())
+        }
+        (Some("auth"), Some("off")) => {
+            let mut config = Config::load(&paths.config)?;
+            config.require_operator_auth = false;
+            config.validate()?;
+            crate::core::storage::write_private_atomic(&paths.config, &config.render())?;
+            println!("Operator OS authentication is not required for sensitive actions.");
+            Ok(())
+        }
+        (Some("enable"), None) => {
+            let mut config = Config::load(&paths.config)?;
+            config.protection_enabled = true;
+            config.validate()?;
+            crate::core::storage::write_private_atomic(&paths.config, &config.render())?;
+            println!("Protection setting enabled. Restart SENTINEL for the change to take effect.");
+            Ok(())
+        }
+        (Some("disable"), None) => {
+            let mut config = Config::load(&paths.config)?;
+            config.protection_enabled = false;
+            config.validate()?;
+            crate::core::storage::write_private_atomic(&paths.config, &config.render())?;
+            println!("Protection setting disabled. Restart SENTINEL for the change to take effect.");
+            Ok(())
+        }
+        (Some("baseline"), Some("list")) => {
+            let baselines = baselines::load_file_baselines(&paths)?;
+            if baselines.is_empty() {
+                println!("No approved file baselines are recorded.");
+            } else {
+                println!("Approved file baselines:");
+                for baseline in baselines {
+                    println!(
+                        "  {}  {}  {}  sha256={}  recorded={}",
+                        baseline.baseline_id,
+                        baseline.entry_type,
+                        baseline.path,
+                        &baseline.sha256[..baseline.sha256.len().min(16)],
+                        baseline.recorded_unix
+                    );
+                }
+            }
+            Ok(())
+        }
+        (Some("baseline"), Some("add")) => {
+            let target = arguments.get(3).ok_or_else(|| {
+                Error::invalid_argument("usage: tixsec protect baseline add <path>")
+            })?;
+            let added = baselines::add_file_baseline(&paths, Path::new(target))?;
+            let _ = recovery::write_checkpoint(&paths, "file_baseline_added");
+            println!(
+                "Added {} approved baseline entr{} for {}.",
+                added.len(),
+                if added.len() == 1 { "y" } else { "ies" },
+                target
+            );
+            Ok(())
+        }
+        (Some("baseline"), Some("remove")) => {
+            let target = arguments.get(3).ok_or_else(|| {
+                Error::invalid_argument("usage: tixsec protect baseline remove <path>")
+            })?;
+            let removed = baselines::remove_file_baseline(&paths, Path::new(target))?;
+            let _ = recovery::write_checkpoint(&paths, "file_baseline_removed");
+            println!("Removed {removed} baseline entr(ies).");
+            Ok(())
+        }
+        (Some("baseline"), Some("verify")) => {
+            let mismatches = baselines::verify_file_baselines(&paths)?;
+            if mismatches.is_empty() {
+                println!("All approved file baselines match the current files.");
+            } else {
+                println!("Baseline mismatches found: {}", mismatches.len());
+                for mismatch in &mismatches {
+                    println!("  {}  {}  {}", mismatch.kind, mismatch.path, mismatch.detail);
+                }
+                let _ = record_baseline_event(
+                    &paths,
+                    "baseline_verification_failed",
+                    &format!("mismatches={}", mismatches.len()),
+                );
+            }
+            let _ = recovery::write_checkpoint(&paths, "file_baseline_verified");
+            Ok(())
+        }
+        (Some("startup"), Some("baseline")) => {
+            let entries = baselines::save_startup_baseline(&paths)?;
+            let _ = recovery::write_checkpoint(&paths, "startup_baseline_saved");
+            println!("Saved {} startup integrity baseline entr(ies).", entries.len());
+            Ok(())
+        }
+        (Some("startup"), Some("verify")) => {
+            let mismatches = baselines::verify_startup_baseline(&paths)?;
+            if mismatches.is_empty() {
+                println!("Startup entries match the approved baseline.");
+            } else {
+                println!("Startup integrity mismatches found: {}", mismatches.len());
+                for mismatch in &mismatches {
+                    println!("  {}  {}  {}", mismatch.kind, mismatch.path, mismatch.detail);
+                }
+                let _ = record_baseline_event(
+                    &paths,
+                    "startup_integrity_failed",
+                    &format!("mismatches={}", mismatches.len()),
+                );
+            }
+            Ok(())
+        }
+        (Some("network"), Some("baseline")) => {
+            let snapshot = baselines::save_network_config_baseline(&paths)?;
+            println!(
+                "Saved network configuration baseline: {} (digest {})",
+                snapshot.summary,
+                &snapshot.digest[..snapshot.digest.len().min(16)]
+            );
+            Ok(())
+        }
+        (Some("network"), Some("verify")) => {
+            match baselines::verify_network_config_baseline(&paths)? {
+                None => println!("No network configuration baseline is recorded."),
+                Some((changed, detail)) => {
+                    println!("{}", if changed { "CHANGED: " } else { "OK: " });
+                    println!("{detail}");
+                    if changed {
+                        let _ = record_baseline_event(
+                            &paths,
+                            "network_configuration_changed",
+                            &detail,
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
+        (Some("backup"), Some("add")) => {
+            let name = arguments.get(3).ok_or_else(|| {
+                Error::invalid_argument(
+                    "usage: tixsec protect backup add <name> <manifest-file>",
+                )
+            })?;
+            let manifest = arguments.get(4).ok_or_else(|| {
+                Error::invalid_argument(
+                    "usage: tixsec protect backup add <name> <manifest-file>",
+                )
+            })?;
+            let count = backup::add_manifest(&paths, name, Path::new(manifest))?;
+            println!("Saved backup manifest '{name}' with {count} file entr(ies).");
+            Ok(())
+        }
+        (Some("backup"), Some("list")) => {
+            let names = backup::list_manifests(&paths)?;
+            if names.is_empty() {
+                println!("No backup manifests are stored.");
+            } else {
+                println!("Backup manifests:");
+                for name in names {
+                    println!("  {name}");
+                }
+            }
+            Ok(())
+        }
+        (Some("scan"), Some(target)) => {
+            let bad_hashes = load_bad_hashes(&bad_hashes_path(&paths))?;
+            let path = Path::new(target);
+            let metadata = std::fs::symlink_metadata(path)
+                .map_err(|error| Error::io("failed to inspect the scan target", error))?;
+            let findings = if metadata.is_dir() {
+                inspect_directory(path, &bad_hashes, 512)?
+            } else {
+                let inspection = inspect_file(path, &bad_hashes)?;
+                if inspection.indicators.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![inspection]
+                }
+            };
+            if findings.is_empty() {
+                println!("No malicious-file indicators were found in {target}.");
+            } else {
+                println!("Deterministic malicious-file indicators found: {}", findings.len());
+                for finding in findings {
+                    println!(
+                        "  {}  [{}]  sha256={}",
+                        finding.path,
+                        finding.indicators.join(", "),
+                        &finding.sha256[..finding.sha256.len().min(16)]
+                    );
+                }
+            }
+            Ok(())
+        }
+        (Some("backup"), Some("verify")) => {
+            if let Some(name) = arguments.get(3) {
+                let result = backup::verify_manifest(&paths, name)?;
+                print_backup_verification(&result);
+                if !result.valid() {
+                    let _ = record_baseline_event(
+                        &paths,
+                        "backup_integrity_failed",
+                        &format!("manifest={name}"),
+                    );
+                }
+            } else {
+                let results = backup::verify_all(&paths)?;
+                if results.is_empty() {
+                    println!("No backup manifests are stored.");
+                }
+                for result in results {
+                    print_backup_verification(&result);
+                    if !result.valid() {
+                        let _ = record_baseline_event(
+                            &paths,
+                            "backup_integrity_failed",
+                            &format!("manifest={}", result.name),
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
+        _ => Err(Error::invalid_argument(
+            "usage: tixsec protect [status|enable|disable|baseline list|baseline add <path>|baseline remove <path>|baseline verify|startup baseline|startup verify|network baseline|network verify|backup list|backup add <name> <manifest>|backup verify [name]|scan <path>]",
+        )),
+    }
+}
+
+fn print_backup_verification(result: &backup::BackupVerification) {
+    if result.valid() {
+        println!(
+            "Backup manifest '{}': OK ({} of {} files verified)",
+            result.name, result.verified, result.entries
+        );
+    } else {
+        println!(
+            "Backup manifest '{}': {} of {} files verified, {} missing, {} modified",
+            result.name,
+            result.verified,
+            result.entries,
+            result.missing.len(),
+            result.modified.len()
+        );
+        for path in &result.missing {
+            println!("  missing: {path}");
+        }
+        for path in &result.modified {
+            println!("  modified: {path}");
+        }
+        for issue in &result.issues {
+            println!("  issue: {issue}");
+        }
+    }
+}
+
+fn record_baseline_event(
+    paths: &crate::core::storage::StatePaths,
+    operation: &str,
+    detail: &str,
+) -> Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let mut store = EventStore::open(&paths.events)?;
+    store.append(crate::core::events::EventInput {
+        category: "file_integrity".to_owned(),
+        source: "tixsec:protect".to_owned(),
+        observed_unix: now,
+        collected_unix: now,
+        quality: "manual_protection_check".to_owned(),
+        actor: "operator".to_owned(),
+        process: "tixsec".to_owned(),
+        resource: operation.to_owned(),
+        operation: operation.to_owned(),
+        result: "observed".to_owned(),
+        original: format!("detail={detail}"),
+    })?;
+    Ok(())
+}
+
+fn print_protect_status(paths: &crate::core::storage::StatePaths) -> Result<()> {
+    let config = Config::load(&paths.config)?;
+    let file_baselines = baselines::load_file_baselines(paths)
+        .map(|items| items.len())
+        .unwrap_or(0);
+    let startup_baselines = baselines::load_startup_baselines(paths)
+        .map(|items| items.len())
+        .unwrap_or(0);
+    let network_baselines = baselines::load_network_baselines(paths)
+        .map(|items| items.len())
+        .unwrap_or(0);
+    let backups = backup::list_manifests(paths)
+        .map(|items| items.len())
+        .unwrap_or(0);
+    println!(
+        "Protection setting: {}",
+        if config.protection_enabled {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
+    println!(
+        "Operator OS authentication: {} (native PAM support: {})",
+        if config.require_operator_auth {
+            "required"
+        } else {
+            "not required"
+        },
+        if operator_auth::pam_library_available() {
+            "available"
+        } else {
+            "unavailable"
+        }
+    );
+    println!("Protected locations: {}", config.protected_paths.len());
+    for path in &config.protected_paths {
+        println!("  {}", path.display());
+    }
+    println!("Approved file baselines: {file_baselines}");
+    println!("Startup baselines: {startup_baselines}");
+    println!("Network configuration baselines: {network_baselines}");
+    println!("Backup manifests: {backups}");
+    println!("Use 'tixsec protect baseline add <path>' to approve a file or folder.");
+    Ok(())
+}
+
+fn print_monitor() -> Result<()> {
+    let application = Application::new()?;
+    let paths = application.paths();
+    let status = SentinelSupervisor::observe(paths)?;
+    let config = Config::load(&paths.config)?;
+    println!(
+        "Monitoring interval: {} ms",
+        config.health_check_interval_ms
+    );
+    println!(
+        "Monitoring configuration: protected_paths={}, authentication_logs={}",
+        config.protected_paths.len(),
+        config.authentication_logs.len()
+    );
+    print_collectors(&status);
+    let file_baselines = baselines::load_file_baselines(paths)
+        .map(|items| items.len())
+        .unwrap_or(0);
+    let startup_baselines = baselines::load_startup_baselines(paths)
+        .map(|items| items.len())
+        .unwrap_or(0);
+    let attempts = load_attempts(paths).map(|items| items.len()).unwrap_or(0);
+    println!("File baselines: {file_baselines}");
+    println!("Startup baselines: {startup_baselines}");
+    println!("Recorded sign-in attempts: {attempts}");
+    Ok(())
+}
+
+fn print_attempts(count: usize, threshold: usize) -> Result<()> {
+    let application = Application::new()?;
+    let paths = application.paths();
+    let added = ingest_from_events(paths)?;
+    let attempts = load_attempts(paths)?;
+    println!(
+        "Sign-in attempt history: {} record(s) ({} new from activity record)",
+        attempts.len(),
+        added
+    );
+    let start = attempts.len().saturating_sub(count);
+    for attempt in &attempts[start..] {
+        println!(
+            "  {}  {:<10}  {:<20}  from {:<18}  {}  ({})",
+            attempt.observed_unix,
+            attempt.source,
+            attempt.actor,
+            attempt.source_address,
+            result_label(&attempt.result),
+            attempt.reason
+        );
+    }
+    let patterns = detect_changing_usernames(&attempts, threshold, 300);
+    if patterns.is_empty() {
+        println!(
+            "Changing-username patterns: none detected (threshold {threshold} in 300 seconds)."
+        );
+    } else {
+        println!("Changing-username patterns:");
+        for pattern in patterns {
+            println!(
+                "  source {} ({}): {} failed attempts across {} usernames in {} seconds: {}",
+                pattern.source_address,
+                pattern.source,
+                pattern.count,
+                pattern.usernames.len(),
+                pattern.last_unix.saturating_sub(pattern.first_unix),
+                pattern.usernames.join(", ")
+            );
+        }
+    }
+    Ok(())
+}
+
 fn print_maintenance() -> Result<()> {
     let application = Application::new()?;
     let paths = application.paths();
@@ -1156,7 +1872,20 @@ fn print_maintenance() -> Result<()> {
         config.evidence_retention_days
     );
     println!("Protected paths: {}", config.protected_paths.len());
+    println!("Stores:");
+    for status in store_statuses(paths) {
+        println!(
+            "  {:<20} {:<8} records={:<6} bytes={:<9} {}  {}",
+            status.name,
+            if status.valid { "OK" } else { "INVALID" },
+            status.records,
+            status.bytes,
+            if status.exists { "present" } else { "missing" },
+            status.detail
+        );
+    }
     println!("Maintenance commands:");
+    println!("  tixsec maintenance compact --yes   Apply evidence retention safely");
     println!("  tixsec doctor");
     println!("  tixsec evidence verify");
     println!("  tixsec evidence export <directory>");
@@ -1257,7 +1986,13 @@ fn print_activity(count: usize) -> Result<()> {
     for record in &records {
         print_event_record(record, false);
     }
-    println!("Tip: run 'tixsec history' for full details or 'tixsec events tail {count}' for raw records.");
+    println!(
+        "{}",
+        fit_line(
+            &format!("Tip: run 'tixsec history' for full details or 'tixsec events tail {count}' for raw records."),
+            terminal_width()
+        )
+    );
     Ok(())
 }
 
@@ -1279,6 +2014,7 @@ fn print_history(count: usize) -> Result<()> {
 }
 
 fn print_event_record(record: &EventRecord, detailed: bool) {
+    let width = terminal_width();
     let title = event_title(&record.category, &record.operation, &record.result);
     let description = event_description(
         &record.category,
@@ -1288,25 +2024,46 @@ fn print_event_record(record: &EventRecord, detailed: bool) {
         &record.resource,
         &record.original,
     );
-    println!("  {}  {}", format_time_utc(record.collected_unix), title);
-    println!("    {description}");
+    println!(
+        "{}",
+        fit_line(
+            &format!("  {}  {}", format_time_utc(record.collected_unix), title),
+            width
+        )
+    );
+    for line in wrap_line(&description, width.saturating_sub(4)) {
+        println!("    {line}");
+    }
     if detailed {
-        println!("    Who or what: {}", actor_label(&record.actor));
-        println!(
-            "    Where: {}",
-            resource_label(&record.category, &record.resource)
-        );
-        println!("    Process: {}", process_label(&record.process));
-        println!("    Source: {}", source_label(&record.source));
-        println!("    Type: {}", category_label(&record.category));
-        println!("    Action: {}", operation_label(&record.operation));
-        let result = if record.category == "correlation" {
-            confidence_label(&record.result)
-        } else {
-            result_label(&record.result)
-        };
-        println!("    Result: {result}");
-        println!("    Record: #{}", record.sequence);
+        let details = [
+            ("Who or what", actor_label(&record.actor)),
+            ("Where", resource_label(&record.category, &record.resource)),
+            ("Process", process_label(&record.process)),
+            ("Source", source_label(&record.source)),
+            ("Type", category_label(&record.category)),
+            ("Action", operation_label(&record.operation)),
+            (
+                "Result",
+                if record.category == "correlation" {
+                    confidence_label(&record.result)
+                } else {
+                    result_label(&record.result)
+                },
+            ),
+            ("Record", format!("#{}", record.sequence)),
+        ];
+        for (label, value) in details {
+            for (index, line) in wrap_line(&format!("{label}: {value}"), width.saturating_sub(4))
+                .iter()
+                .enumerate()
+            {
+                if index == 0 {
+                    println!("    {line}");
+                } else {
+                    println!("      {line}");
+                }
+            }
+        }
     }
 }
 

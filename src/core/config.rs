@@ -14,6 +14,8 @@ pub struct Config {
     pub evidence_retention_days: u64,
     pub protected_paths: Vec<PathBuf>,
     pub authentication_logs: Vec<PathBuf>,
+    pub monitor_file_access: bool,
+    pub require_operator_auth: bool,
 }
 
 impl Default for Config {
@@ -35,6 +37,8 @@ impl Default for Config {
                 PathBuf::from("/var/log/auth.log"),
                 PathBuf::from("/var/log/secure"),
             ],
+            monitor_file_access: false,
+            require_operator_auth: false,
         }
     }
 }
@@ -100,7 +104,7 @@ impl Config {
 
     pub fn render(&self) -> String {
         format!(
-            "format = {CONFIG_FORMAT}\nformat_version = {}\nprotection_enabled = {}\nhealth_check_interval_ms = {}\nevent_queue_capacity = {}\nevidence_retention_days = {}\nprotected_paths = {}\nauthentication_logs = {}\n",
+            "format = {CONFIG_FORMAT}\nformat_version = {}\nprotection_enabled = {}\nhealth_check_interval_ms = {}\nevent_queue_capacity = {}\nevidence_retention_days = {}\nprotected_paths = {}\nauthentication_logs = {}\nmonitor_file_access = {}\nrequire_operator_auth = {}\n",
             self.format_version,
             render_bool(self.protection_enabled),
             self.health_check_interval_ms,
@@ -115,7 +119,9 @@ impl Config {
                 .iter()
                 .map(|path| path.display().to_string())
                 .collect::<Vec<_>>()
-                .join(",")
+                .join(","),
+            render_bool(self.monitor_file_access),
+            render_bool(self.require_operator_auth)
         )
     }
 
@@ -185,6 +191,12 @@ impl Config {
                 "authentication_logs" => {
                     values.authentication_logs = Some(parse_paths(value, line_number + 1)?)
                 }
+                "monitor_file_access" => {
+                    values.monitor_file_access = Some(parse_bool(value, line_number + 1)?)
+                }
+                "require_operator_auth" => {
+                    values.require_operator_auth = Some(parse_bool(value, line_number + 1)?)
+                }
                 _ => {
                     return Err(Error::configuration(format!(
                         "unknown configuration key '{key}' on line {}",
@@ -221,6 +233,8 @@ impl Config {
             authentication_logs: values
                 .authentication_logs
                 .unwrap_or_else(|| Config::default().authentication_logs),
+            monitor_file_access: values.monitor_file_access.unwrap_or(false),
+            require_operator_auth: values.require_operator_auth.unwrap_or(false),
         };
         if config.format_version as u64 != values.format_version.unwrap_or_default() {
             return Err(Error::configuration(
@@ -238,6 +252,8 @@ struct ParsedConfig {
     protection_enabled: Option<bool>,
     health_check_interval_ms: Option<u64>,
     event_queue_capacity: Option<u64>,
+    monitor_file_access: Option<bool>,
+    require_operator_auth: Option<bool>,
     evidence_retention_days: Option<u64>,
     protected_paths: Option<Vec<PathBuf>>,
     authentication_logs: Option<Vec<PathBuf>>,

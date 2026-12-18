@@ -122,3 +122,17 @@ The desktop will be built only after real backend capabilities exist. It must di
 ## Phases 16–18 — Validation, release, and cross-platform expansion
 
 **Status: not started**
+
+## Hardening pass (new.md alignment)
+
+**Status: implemented for Linux; cross-platform remaining**
+
+- Responsive GUI and terminal dashboard (auto screen size, DPI, resize, scroll).
+- Isolated test-session architecture (`test login/logout/stop/show`).
+- Storage baselines, attempt history, recovery checkpoints, retention compaction, and
+  multi-process append locking.
+- File/Folder, Device, and Network protection capability completion on Linux.
+- CLI completion for new.md section 7.
+- Deterministic evaluation harness for new.md section 12.
+- Remaining: Windows/macOS platform layer and native GUI parity, operator OS authentication,
+  logind D-Bus signal subscription, privileged service/reboot validation.

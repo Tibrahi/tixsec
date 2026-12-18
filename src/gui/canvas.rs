@@ -5,6 +5,7 @@ pub struct Canvas {
     width: usize,
     height: usize,
     pixels: Vec<u32>,
+    clip: Option<(i32, i32, i32, i32)>,
 }
 
 impl Canvas {
@@ -13,7 +14,24 @@ impl Canvas {
             width,
             height,
             pixels: vec![0; width * height],
+            clip: None,
         }
+    }
+
+    pub fn set_clip(&mut self, x: i32, y: i32, width: i32, height: i32) {
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + width).min(self.width as i32);
+        let y1 = (y + height).min(self.height as i32);
+        if x0 >= x1 || y0 >= y1 {
+            self.clip = Some((0, 0, 0, 0));
+        } else {
+            self.clip = Some((x0, y0, x1, y1));
+        }
+    }
+
+    pub fn clear_clip(&mut self) {
+        self.clip = None;
     }
 
     pub fn width(&self) -> usize {
@@ -48,13 +66,23 @@ impl Canvas {
         if width <= 0 || height <= 0 || alpha == 0 {
             return;
         }
-        let x0 = x.max(0) as usize;
-        let y0 = y.max(0) as usize;
-        let x1 = (x + width).min(self.width as i32).max(0) as usize;
-        let y1 = (y + height).min(self.height as i32).max(0) as usize;
+        let mut x0 = x.max(0);
+        let mut y0 = y.max(0);
+        let mut x1 = (x + width).min(self.width as i32).max(0);
+        let mut y1 = (y + height).min(self.height as i32).max(0);
+        if let Some((cx0, cy0, cx1, cy1)) = self.clip {
+            x0 = x0.max(cx0);
+            y0 = y0.max(cy0);
+            x1 = x1.min(cx1);
+            y1 = y1.min(cy1);
+        }
         if x0 >= x1 || y0 >= y1 {
             return;
         }
+        let x0 = x0 as usize;
+        let y0 = y0 as usize;
+        let x1 = x1 as usize;
+        let y1 = y1 as usize;
         for py in y0..y1 {
             let row = py * self.width;
             for px in x0..x1 {
@@ -72,24 +100,105 @@ impl Canvas {
         if alpha == 0 || x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
             return;
         }
+        if let Some((cx0, cy0, cx1, cy1)) = self.clip {
+            if x < cx0 || y < cy0 || x >= cx1 || y >= cy1 {
+                return;
+            }
+        }
         let index = y as usize * self.width + x as usize;
         self.pixels[index] = blend_color(color, self.pixels[index], alpha);
     }
 
-    pub fn draw_circle(&mut self, center_x: i32, center_y: i32, radius: i32, color: u32) {
-        if radius <= 0 {
+    pub fn fill_vertical_gradient(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        top: u32,
+        bottom: u32,
+    ) {
+        if width <= 0 || height <= 1 {
             return;
         }
-        let radius_f = radius as f32;
-        for y in (center_y - radius - 1)..=(center_y + radius + 1) {
-            for x in (center_x - radius - 1)..=(center_x + radius + 1) {
+        for row in 0..height {
+            let mix = ((row as f32 / (height - 1) as f32) * 255.0).round() as u8;
+            let color = blend_color(bottom, top, mix);
+            self.fill_rect(x, y + row, width, 1, color);
+        }
+    }
+
+    pub fn draw_arc(
+        &mut self,
+        center_x: i32,
+        center_y: i32,
+        radius: i32,
+        thickness: i32,
+        start_deg: f32,
+        end_deg: f32,
+        color: u32,
+    ) {
+        if radius <= 0 || thickness <= 0 || end_deg <= start_deg {
+            return;
+        }
+        let outer = radius as f32;
+        let inner = (radius - thickness).max(0) as f32;
+        let start = start_deg.rem_euclid(360.0);
+        let sweep = (end_deg - start_deg).min(360.0);
+        let pad = 1;
+        for y in (center_y - radius - pad)..=(center_y + radius + pad) {
+            for x in (center_x - radius - pad)..=(center_x + radius + pad) {
                 let dx = (x as f32 + 0.5) - (center_x as f32 + 0.5);
                 let dy = (y as f32 + 0.5) - (center_y as f32 + 0.5);
                 let distance = (dx * dx + dy * dy).sqrt();
-                let coverage = (radius_f - distance + 0.5).clamp(0.0, 1.0);
-                if coverage > 0.0 {
-                    self.blend_pixel(x, y, color, (coverage * 255.0).round() as u8);
+                let outer_coverage = (outer - distance + 0.5).clamp(0.0, 1.0);
+                let inner_coverage = (distance - inner + 0.5).clamp(0.0, 1.0);
+                let radial = outer_coverage * inner_coverage;
+                if radial <= 0.0 {
+                    continue;
                 }
+                let angle = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+                let relative = (angle - start).rem_euclid(360.0);
+                if relative <= sweep {
+                    let edge = ((sweep - relative).min(relative) + 0.5).clamp(0.0, 1.0);
+                    let coverage = radial * if sweep >= 360.0 { 1.0 } else { edge };
+                    if coverage > 0.0 {
+                        self.blend_pixel(x, y, color, (coverage * 255.0).round() as u8);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn draw_rgba_scaled(
+        &mut self,
+        x: i32,
+        y: i32,
+        dst_width: usize,
+        dst_height: usize,
+        src_width: usize,
+        src_height: usize,
+        rgba: &[u8],
+    ) {
+        if dst_width == 0 || dst_height == 0 || src_width == 0 || src_height == 0 {
+            return;
+        }
+        if rgba.len() != src_width * src_height * 4 {
+            return;
+        }
+        for py in 0..dst_height {
+            let sy = (py * src_height / dst_height).min(src_height - 1);
+            for px in 0..dst_width {
+                let sx = (px * src_width / dst_width).min(src_width - 1);
+                let index = (sy * src_width + sx) * 4;
+                let alpha = rgba[index + 3];
+                if alpha == 0 {
+                    continue;
+                }
+                let color = ((rgba[index] as u32) << 16)
+                    | ((rgba[index + 1] as u32) << 8)
+                    | rgba[index + 2] as u32;
+                self.blend_pixel(x + px as i32, y + py as i32, color, alpha);
             }
         }
     }
@@ -278,25 +387,6 @@ impl Canvas {
         let width = atlas.text_width(text, size, bold) as i32;
         self.draw_text(atlas, right_x - width, y, text, size, bold, color);
     }
-
-    pub fn draw_rgba(&mut self, x: i32, y: i32, width: usize, height: usize, rgba: &[u8]) {
-        if rgba.len() != width * height * 4 {
-            return;
-        }
-        for py in 0..height {
-            for px in 0..width {
-                let index = (py * width + px) * 4;
-                let alpha = rgba[index + 3];
-                if alpha == 0 {
-                    continue;
-                }
-                let color = ((rgba[index] as u32) << 16)
-                    | ((rgba[index + 1] as u32) << 8)
-                    | rgba[index + 2] as u32;
-                self.blend_pixel(x + px as i32, y + py as i32, color, alpha);
-            }
-        }
-    }
 }
 
 pub fn blend_color(foreground: u32, background: u32, alpha: u8) -> u32 {
@@ -339,5 +429,26 @@ mod tests {
         let mut canvas = Canvas::new(200, 80);
         canvas.draw_text(&atlas, 10, 10, "TIXSEC", 26, true, 0xffffff);
         assert!(canvas.pixels.iter().any(|pixel| *pixel != 0));
+    }
+
+    #[test]
+    fn clipping_restricts_rect_and_pixel_writes() {
+        let mut canvas = Canvas::new(100, 100);
+        canvas.set_clip(20, 20, 30, 30);
+        canvas.fill_rect(0, 0, 100, 100, 0xff0000);
+        assert_eq!(canvas.pixels[10 * 100 + 10], 0);
+        assert_eq!(canvas.pixels[25 * 100 + 25], 0xff0000);
+        assert_eq!(canvas.pixels[60 * 100 + 60], 0);
+        canvas.clear_clip();
+        canvas.fill_rect(0, 0, 100, 100, 0x00ff00);
+        assert_eq!(canvas.pixels[10 * 100 + 10], 0x00ff00);
+    }
+
+    #[test]
+    fn arc_draws_ring_segment() {
+        let mut canvas = Canvas::new(80, 80);
+        canvas.draw_arc(40, 40, 30, 8, 0.0, 90.0, 0x22d3ee);
+        assert!(canvas.pixels[40 * 80 + 65] != 0);
+        assert_eq!(canvas.pixels[40 * 80 + 15], 0);
     }
 }
