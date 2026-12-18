@@ -12,6 +12,12 @@ BINARY=""
 if [[ -n "${TIXSEC_BINARY:-}" ]]; then
     BINARY="${TIXSEC_BINARY}"
 elif command -v cargo >/dev/null 2>&1; then
+    # TIXSEC has no crate dependencies. Older Cargo versions reject a
+    # lockfile written by a newer Cargo, so remove any generated lockfile
+    # before building.
+    if [[ -f "${ROOT}/Cargo.lock" ]] && grep -q '^version = [4-9]' "${ROOT}/Cargo.lock"; then
+        rm -f "${ROOT}/Cargo.lock"
+    fi
     (cd "$ROOT" && cargo build --release)
     BINARY="${ROOT}/target/release/tixsec"
 elif [[ -x "${ROOT}/target/release/tixsec" ]]; then
