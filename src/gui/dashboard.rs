@@ -984,6 +984,7 @@ pub struct CollectorSummary {
 #[derive(Clone, Debug)]
 pub struct DashboardSnapshot {
     pub protection: String,
+    pub gate_summary: Option<String>,
     pub engine_running: bool,
     pub engine_reason: String,
     pub event_count: usize,
@@ -1032,6 +1033,7 @@ impl DashboardSnapshot {
             Err(error) => {
                 return Self {
                     protection: "FAILED".to_owned(),
+                    gate_summary: None,
                     engine_running: false,
                     engine_reason: format!("status error: {error}"),
                     event_count: 0,
@@ -1168,8 +1170,24 @@ impl DashboardSnapshot {
             .as_ref()
             .map(|profile| profile.privileged)
             .unwrap_or(false);
+        let mandatory_gates = status
+            .gates
+            .iter()
+            .filter(|gate| gate.mandatory)
+            .collect::<Vec<_>>();
+        let passed_gates = mandatory_gates.iter().filter(|gate| gate.passed).count();
+        let gate_summary = if mandatory_gates.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "{} of {} protection gates passing",
+                passed_gates,
+                mandatory_gates.len()
+            ))
+        };
         Self {
             protection: status.state.label().to_owned(),
+            gate_summary,
             engine_running: status.sentinel.running,
             engine_reason: status.sentinel.reason.clone(),
             event_count,
@@ -1201,6 +1219,7 @@ impl DashboardSnapshot {
     fn failed(message: String) -> Self {
         DashboardSnapshot {
             protection: "FAILED".to_owned(),
+            gate_summary: None,
             engine_running: false,
             engine_reason: message.clone(),
             event_count: 0,
@@ -1894,7 +1913,10 @@ fn draw_protection_card(
     );
     let description = match snapshot.protection.as_str() {
         "ACTIVE" => "All protections are active",
-        "DEGRADED" => "Some features are limited",
+        "DEGRADED" => snapshot
+            .gate_summary
+            .as_deref()
+            .unwrap_or("Some features are limited"),
         "STOPPED" => "Protection is stopped",
         "FAILED" => "Protection failed to start",
         _ => "Protection state is unknown",

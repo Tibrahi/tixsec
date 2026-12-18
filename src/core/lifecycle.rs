@@ -2,6 +2,7 @@ use crate::core::config::Config;
 use crate::core::detection::RuleSet;
 use crate::core::enforcement::EnforcementPolicy;
 use crate::core::error::{Error, Result};
+use crate::core::gates::{self, ProtectionGate};
 use crate::core::network_policy::NetworkPolicy;
 use crate::core::observation::CollectorState;
 use crate::core::profile::{AdministratorProfile, MachineProfile};
@@ -56,6 +57,7 @@ pub struct SystemStatus {
     pub snapshot_unix: u64,
     pub sentinel: SentinelStatus,
     pub issues: Vec<String>,
+    pub gates: Vec<ProtectionGate>,
 }
 
 pub struct Application {
@@ -135,6 +137,7 @@ impl Application {
                 snapshot_unix: unix_now()?,
                 sentinel,
                 issues: Vec::new(),
+                gates: Vec::new(),
             });
         }
         let mut issues = Vec::new();
@@ -158,13 +161,29 @@ impl Application {
                 false
             }
         };
+        let (privileged, privileged_detail) = deployment_verified(&sentinel);
+        let require_operator_auth = Config::load(&self.paths.config)
+            .map(|config| config.require_operator_auth)
+            .unwrap_or(false);
+        let gate_report = gates::evaluate(
+            &self.paths,
+            &sentinel,
+            true,
+            config_ok,
+            profile_ok,
+            privileged,
+            &privileged_detail,
+            require_operator_auth,
+        );
         let state = if !config_ok || !profile_ok {
             ProtectionState::Failed
         } else if sentinel.running {
-            if sentinel.state == "DEGRADED" {
-                ProtectionState::Degraded
-            } else {
+            if sentinel.state == "FAILED" {
                 ProtectionState::Failed
+            } else if gate_report.active && sentinel.state == "ACTIVE" {
+                ProtectionState::Active
+            } else {
+                ProtectionState::Degraded
             }
         } else if sentinel.state == "FAILED" {
             ProtectionState::Failed
@@ -179,6 +198,7 @@ impl Application {
             snapshot_unix: unix_now()?,
             sentinel,
             issues,
+            gates: gate_report.gates,
         })
     }
 
@@ -482,6 +502,46 @@ pub fn render_status_snapshot(
         ));
     }
     output
+}
+
+fn deployment_verified(sentinel: &SentinelStatus) -> (bool, String) {
+    if crate::core::storage::current_effective_uid().ok().flatten() == Some(0) {
+        return (true, "running with administrator privileges".to_owned());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(status) = crate::core::service::ServiceManager::inspect() {
+            if status.unit_installed && status.engine_running && status.binary_installed {
+                return (
+                    true,
+                    "native systemd service is installed and running".to_owned(),
+                );
+            }
+        }
+    }
+    let mandatory_operational = ["process", "network", "authentication", "file"]
+        .iter()
+        .all(|id| {
+            sentinel
+                .collectors
+                .iter()
+                .find(|collector| collector.id == *id)
+                .map(|collector| {
+                    collector.state == crate::core::observation::CollectorState::Operational
+                })
+                .unwrap_or(false)
+        });
+    if sentinel.running && mandatory_operational {
+        return (
+            true,
+            "verified local deployment: engine running with all mandatory collectors operational"
+                .to_owned(),
+        );
+    }
+    (
+        false,
+        "not running as root and no installed native service; run 'sudo tixsec install'".to_owned(),
+    )
 }
 
 fn unix_now() -> Result<u64> {

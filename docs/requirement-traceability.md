@@ -59,7 +59,7 @@
 | File & Folder Protection: integrity, modification, access, malicious file, directory, deletion, backup | `src/core/file_monitor.rs`, `src/core/baselines.rs`, `src/core/file_inspection.rs`, `src/core/backup.rs`, `tixsec protect ...` | Implemented; access monitoring is opt-in (`monitor_file_access`) |
 | Device Protection: identity, process, access, credential abuse, privilege change, memory/system, startup integrity, device activity | `src/core/process_monitor.rs`, `src/core/attempts.rs`, `src/core/device_monitor.rs`, `src/core/system_monitor.rs`, `src/core/lifecycle_monitor.rs`, `src/core/sentinel.rs` | Implemented; native OS re-authentication (PAM/LogonUser/Authorization) remains pending |
 | Network Protection: traffic, suspicious connections, discovery, configuration, deterministic anomalies, offline, response | `src/core/observation.rs` (TCP/UDP v4/v6), `src/core/network_monitor.rs`, `src/core/network_policy.rs`, `src/core/network_block.rs` | Implemented; passive discovery limited to neighbor cache; network block requires root/CAP_NET_ADMIN |
-| Central TixSec engine coordination | `src/core/sentinel.rs` runs lifecycle, domain checks, detection, correlation, incidents, evidence | Implemented; state remains `DEGRADED` until all gates verified |
+| Central TixSec engine coordination | `src/core/sentinel.rs` runs lifecycle, domain checks, detection, correlation, incidents, evidence | Implemented; state is `ACTIVE` when all mandatory gates pass, otherwise `DEGRADED` with reasons |
 | Device identity and owner recognition | `src/core/profile.rs` + `src/core/test_session.rs` owner info; native auth re-verification pending | Partially implemented |
 | Attempt detection system (changing usernames, thresholds, windows) | `src/core/attempts.rs` (`detect_changing_usernames`), rule `TIXSEC-AUTH-002`, `tixsec attempts` | Implemented and tested |
 | Operating system lifecycle (startup, running, locked, sleep, hibernation, shutdown, restart) | `src/core/lifecycle_monitor.rs` (boottime/monotonic suspend gap, boot_id, logind session state), SIGTERM flush in sentinel | Implemented (polling-based); logind D-Bus signal subscription pending |
@@ -80,3 +80,13 @@
 | Cross-platform platform layer | `src/platform/{mod,windows,macos}.rs` | Compile-verified for Windows x86_64 and macOS x86_64/aarch64 |
 | Cross-platform installers | `scripts/install-windows.ps1`, `scripts/install-macos.sh` | Added; runtime validation pending on target OS |
 | Native GUI parity (Windows/macOS) | Not implemented | Remaining |
+
+## Phase 20 additions
+
+| Requirement | Implementation | Status |
+|---|---|---|
+| Truthful ACTIVE/DEGRADED protection gating | `src/core/gates.rs`, `lifecycle.rs`, `sentinel.rs` | Implemented and unit-tested |
+| Gate visibility in CLI/GUI | `tixsec protect gates`, `tixsec status`, dashboard gate summary | Implemented |
+| Verified network block/unblock | netlink route dump verification (`src/core/network_block.rs`) | Live-verified in isolated namespace |
+| Native Windows GUI | `src/gui_win32.rs` | Compile-verified (runtime pending) |
+| Native macOS GUI | `src/gui_macos.rs` | Compile-verified (runtime pending) |

@@ -97,7 +97,7 @@ impl ServiceManager {
         manager.restart_unit(UNIT_NAME)?;
         wait_for_engine_start(&state_paths)?;
         let status = SentinelSupervisor::observe(&state_paths)?;
-        if !status.running || status.state != "DEGRADED" {
+        if !status.running || (status.state != "DEGRADED" && status.state != "ACTIVE") {
             return Err(Error::lifecycle(
                 "systemd reported a start request but SENTINEL did not reach verified DEGRADED state",
             ));
@@ -277,7 +277,7 @@ fn wait_for_engine_start(paths: &StatePaths) -> Result<()> {
     let deadline = SystemTime::now() + START_TIMEOUT;
     while SystemTime::now() < deadline {
         if let Ok(status) = SentinelSupervisor::observe(paths) {
-            if status.running && status.state == "DEGRADED" {
+            if status.running && (status.state == "DEGRADED" || status.state == "ACTIVE") {
                 return Ok(());
             }
         }

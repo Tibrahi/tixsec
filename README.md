@@ -43,15 +43,21 @@ Current status:
   `libproc`, launchd plist) native modules pass `cargo check` for `x86_64-pc-windows-gnu`,
   `x86_64-apple-darwin`, and `aarch64-apple-darwin`. Installers: `scripts/install-windows.ps1`
   and `scripts/install-macos.sh`. `tixsec platform` shows capability status.
-- **Still pending:** Windows/macOS collector and native GUI runtime wiring, interactive PAM
-  password-session validation, and privileged systemd/reboot validation. Protection remains
-  `DEGRADED`, never `ACTIVE`, because these gates are not yet verified.
+- **Truthful ACTIVE gating:** protection reports `ACTIVE` only when all mandatory gates pass
+  (installation/policies valid, engine running, deployment verified, protection enabled, all
+  four domain collectors operational, evidence chain valid). `tixsec protect gates` shows the
+  exact PASS/FAIL table; otherwise the state is `DEGRADED` with the failing gate reasons.
+  Fresh `tixsec setup` enables protection by default and reaches `ACTIVE` when every mandatory
+  collector is operational. Monitoring limitations (snapshot polling, unreadable files,
+  unavailable privileged sources) remain listed explicitly in `tixsec gaps`.
+- **Still pending:** Windows/macOS collector and native GUI runtime validation on those
+  operating systems, interactive PAM success validation with a real OS password, and
+  privileged systemd/reboot validation on a root host.
 
 TIXSEC persists events, evaluates deterministic detection rules, preserves hash-linked
 forensic evidence, supports authorized reversible process containment and network blocking,
-and provides a responsive native X11/XWayland dashboard. Protection remains `DEGRADED`,
-never `ACTIVE`, because privileged deployment validation and cross-platform support remain
-incomplete.
+and provides a responsive native X11/XWayland dashboard. Protection state is computed from
+mandatory gates: `ACTIVE` when all pass, otherwise `DEGRADED` with explicit reasons.
 
 ## Non-negotiable constraints
 

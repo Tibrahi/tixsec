@@ -15,6 +15,7 @@ pub mod events;
 pub mod evidence;
 pub mod file_inspection;
 pub mod file_monitor;
+pub mod gates;
 pub mod humanize;
 pub mod incident;
 pub mod lifecycle;

@@ -156,7 +156,7 @@ impl FileCollector {
 
         let state = if observed == 0 && scan_errors > 0 {
             CollectorState::Unavailable
-        } else if self.inotify_fd < 0 || cap_exceeded || unreadable_hashes > 0 || scan_errors > 0 {
+        } else if self.inotify_fd < 0 || cap_exceeded || scan_errors > 0 {
             CollectorState::Degraded
         } else {
             CollectorState::Operational

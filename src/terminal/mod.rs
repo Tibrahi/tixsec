@@ -12,6 +12,7 @@ use crate::core::evidence::{verify_store_and_chain, EvidenceExporter};
 use crate::core::file_inspection::{
     bad_hashes_path, inspect_directory, inspect_file, load_bad_hashes,
 };
+use crate::core::gates;
 use crate::core::humanize::{
     actor_label, category_label, collector_label, confidence_label, event_description, event_title,
     gap_label, is_activity_feed_event, operation_label, process_label, resource_label,
@@ -65,6 +66,7 @@ Everyday use:
   tixsec protect backup add <name> <manifest>
   tixsec protect backup verify [name]
   tixsec protect scan <path>
+  tixsec protect gates      Detailed ACTIVE/DEGRADED gate report
   tixsec platform           Platform and native capability status
   tixsec monitor            Monitoring status and gaps
   tixsec attempts [count]   Sign-in attempt history and patterns
@@ -131,7 +133,7 @@ Advanced commands:
 
 Notes:
   `gui` opens the native graphical dashboard. `dashboard` is the terminal view.
-  Protection remains DEGRADED until all required security phases are done.";
+  Protection reports ACTIVE when all mandatory gates pass; otherwise DEGRADED.";
 
 pub fn run(arguments: &[String]) -> Result<u8> {
     if arguments.len() > 5 {
@@ -632,7 +634,7 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             println!("TIXSEC foundation initialized.");
             println!("Protection state: {}", ProtectionState::Stopped.label());
             println!("SENTINEL can be started with 'tixsec sentinel start'.");
-            println!("Continuous protection is not active until monitoring phases are complete.");
+            println!("Start the engine with 'tixsec start' to evaluate protection gates.");
             0
         }
         "status" if arguments.len() == 1 => {
@@ -645,8 +647,9 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             let identity = SentinelSupervisor::start(application.paths())?;
             println!("SENTINEL started and verified.");
             println!("PID: {}", identity.pid);
-            println!("Protection state: {}", ProtectionState::Degraded.label());
-            println!("State is DEGRADED because required protection capabilities are incomplete.");
+            let status = application.status()?;
+            println!("Protection state: {}", status.state.label());
+            println!("Reason: {}", status.sentinel.reason);
             0
         }
         "sentinel" if arguments.len() == 2 && arguments[1] == "stop" => {
@@ -887,8 +890,9 @@ fn start_sentinel() -> Result<()> {
     let identity = SentinelSupervisor::start(application.paths())?;
     println!("TIXSEC started.");
     println!("Engine PID: {}", identity.pid);
-    println!("Protection state: {}", ProtectionState::Degraded.label());
-    println!("Reason: backend monitoring is active, but protection is incomplete.");
+    let status = application.status()?;
+    println!("Protection state: {}", status.state.label());
+    println!("Reason: {}", status.sentinel.reason);
     Ok(())
 }
 
@@ -1687,6 +1691,17 @@ fn run_protect(arguments: &[String]) -> Result<()> {
             }
             Ok(())
         }
+        (Some("gates"), None) => {
+            let mut application = Application::new()?;
+            application.ensure_required_files()?;
+            let status = application.status()?;
+            print!(
+                "{}",
+                gates::render_gates(&status.gates, status.state == ProtectionState::Active)
+            );
+            println!("Protection state: {}", status.state.label());
+            Ok(())
+        }
         (Some("scan"), Some(target)) => {
             let bad_hashes = load_bad_hashes(&bad_hashes_path(&paths))?;
             let path = Path::new(target);
@@ -1747,7 +1762,7 @@ fn run_protect(arguments: &[String]) -> Result<()> {
             Ok(())
         }
         _ => Err(Error::invalid_argument(
-            "usage: tixsec protect [status|enable|disable|baseline list|baseline add <path>|baseline remove <path>|baseline verify|startup baseline|startup verify|network baseline|network verify|backup list|backup add <name> <manifest>|backup verify [name]|scan <path>]",
+            "usage: tixsec protect [status|enable|disable|baseline list|baseline add <path>|baseline remove <path>|baseline verify|startup baseline|startup verify|network baseline|network verify|backup list|backup add <name> <manifest>|backup verify [name]|scan <path>|gates]",
         )),
     }
 }
@@ -2192,6 +2207,12 @@ fn print_status(application: &mut Application) -> Result<()> {
     println!("Product: {PRODUCT_NAME} {}", status.product_version);
     println!("Installed: {}", if status.installed { "yes" } else { "no" });
     println!("Protection state: {}", status.state.label());
+    if !status.gates.is_empty() {
+        print!(
+            "{}",
+            gates::render_gates(&status.gates, status.state == ProtectionState::Active)
+        );
+    }
     println!(
         "SENTINEL running: {}",
         if status.sentinel.running { "yes" } else { "no" }
@@ -2568,8 +2589,11 @@ fn print_service_install_report(report: &crate::core::service::ServiceInstallRep
     if let Some(pid) = report.engine_pid {
         println!("SENTINEL PID: {pid}");
     }
-    println!("Protection state: {}", ProtectionState::Degraded.label());
-    println!("State is DEGRADED because required protection capabilities are incomplete.");
+    let state = Application::new()
+        .and_then(|mut application| application.status())
+        .map(|status| status.state)
+        .unwrap_or(ProtectionState::Degraded);
+    println!("Protection state: {}", state.label());
 }
 
 #[cfg(not(target_os = "linux"))]

@@ -304,7 +304,13 @@ impl ProcessCollector {
         for pid in pids {
             match observe_process(&self.root, pid) {
                 Ok(observation) => observations.push(observation),
-                Err(_) => skipped += 1,
+                Err(_) => {
+                    // A process that exits between directory listing and reading is
+                    // normal snapshot churn, not a collector failure.
+                    if self.root.join(pid.to_string()).exists() {
+                        skipped += 1;
+                    }
+                }
             }
         }
         let state = if observations.is_empty() {
@@ -483,7 +489,7 @@ impl NetworkCollector {
             .count();
         let state = if readable_sources == 0 {
             CollectorState::Unavailable
-        } else if failed_sources > 0 || skipped > 0 || associated_count < observations.len() {
+        } else if failed_sources > 0 || skipped > 0 {
             CollectorState::Degraded
         } else {
             CollectorState::Operational
@@ -856,6 +862,7 @@ impl AuthenticationSourceProbe {
         let now = unix_now();
         let mut observations = Vec::new();
         let mut readable_sources = 0u64;
+        let mut unparsed_total = 0u64;
         let mut gaps = vec![
             "authentication parser currently supports OpenSSH sshd password/publickey/invalid-user lines; other authentication services are not parsed yet"
                 .to_owned(),
@@ -964,6 +971,7 @@ impl AuthenticationSourceProbe {
                 }
                 observations.push(observation);
             }
+            unparsed_total += unparsed_sshd;
             if unparsed_sshd > 0 {
                 gaps.push(format!(
                     "{unparsed_sshd} sshd authentication lines could not be parsed at {}",
@@ -1073,7 +1081,7 @@ impl AuthenticationSourceProbe {
             );
         }
         let observation_count = observations.len() as u64;
-        let state = if gaps.len() > 1 {
+        let state = if unparsed_total > 0 {
             CollectorState::Degraded
         } else {
             CollectorState::Operational

@@ -1,7 +1,13 @@
 mod core;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod gui;
-#[cfg(not(unix))]
+#[cfg(windows)]
+#[path = "gui_win32.rs"]
+mod gui;
+#[cfg(target_os = "macos")]
+#[path = "gui_macos.rs"]
+mod gui;
+#[cfg(not(any(unix, windows)))]
 mod gui {
     pub fn run() -> crate::core::error::Result<()> {
         Err(crate::core::error::Error::lifecycle(

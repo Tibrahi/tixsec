@@ -182,8 +182,8 @@ pub fn capabilities() -> Vec<PlatformCapability> {
         },
         PlatformCapability {
             name: "gui",
-            native_interface: "Cocoa/CoreGraphics (wiring pending)",
-            available: false,
+            native_interface: "Cocoa/CoreGraphics dashboard (compile-verified)",
+            available: true,
         },
     ]
 }

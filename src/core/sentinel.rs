@@ -30,7 +30,8 @@ use crate::core::network_monitor::{
 };
 use crate::core::network_policy::{NetworkPolicy, NetworkPolicyDecision};
 use crate::core::observation::{
-    AuthenticationObservation, CollectorSet, CollectorStatus, NetworkObservation, ObservationBatch,
+    AuthenticationObservation, CollectorSet, CollectorState, CollectorStatus, NetworkObservation,
+    ObservationBatch,
 };
 use crate::core::process_monitor::{probe_process_event_source, ProcessTracker};
 use crate::core::profile::MachineProfile;
@@ -229,6 +230,23 @@ pub struct SentinelStatus {
     pub event_last_sequence: Option<u64>,
 }
 
+fn engine_state_for(collectors: &[CollectorStatus], protection_enabled: bool) -> &'static str {
+    let mandatory_operational = ["process", "network", "authentication", "file"]
+        .iter()
+        .all(|id| {
+            collectors
+                .iter()
+                .find(|collector| collector.id == *id)
+                .map(|collector| collector.state == CollectorState::Operational)
+                .unwrap_or(false)
+        });
+    if protection_enabled && mandatory_operational {
+        "ACTIVE"
+    } else {
+        "DEGRADED"
+    }
+}
+
 pub struct SentinelEngine {
     paths: StatePaths,
     identity: ProcessIdentity,
@@ -417,13 +435,14 @@ impl SentinelEngine {
             return engine.fail(format!("evidence chain synchronization failed: {error}"));
         }
         engine.collectors = initial_observations.collectors;
-        engine.state = "DEGRADED";
+        engine.state = engine_state_for(&engine.collectors, config.protection_enabled);
         clear_failure_record(&engine.paths)?;
-        engine.reason = if config.protection_enabled {
-            "engine operational; initial Linux collectors are active but protection capabilities are incomplete".to_owned()
+        engine.reason = if engine.state == "ACTIVE" {
+            "all mandatory collectors are operational and protection is enabled".to_owned()
+        } else if config.protection_enabled {
+            "engine operational; protection is enabled but one or more mandatory gates are not satisfied".to_owned()
         } else {
-            "engine operational; protection is disabled and protection capabilities are incomplete"
-                .to_owned()
+            "engine operational; protection is disabled in configuration".to_owned()
         };
         engine.sequence += 1;
         engine.write_health()?;
@@ -487,7 +506,15 @@ impl SentinelEngine {
         self.run_incidents()?;
         self.sync_evidence_chain_incremental()?;
         self.collectors = observations.collectors;
-        if self.state != "DEGRADED" {
+        self.state = engine_state_for(&self.collectors, config.protection_enabled);
+        self.reason = if self.state == "ACTIVE" {
+            "all mandatory collectors are operational and protection is enabled".to_owned()
+        } else if config.protection_enabled {
+            "engine operational; protection is enabled but one or more mandatory gates are not satisfied".to_owned()
+        } else {
+            "engine operational; protection is disabled in configuration".to_owned()
+        };
+        if self.state != "DEGRADED" && self.state != "ACTIVE" {
             return Err(Error::lifecycle(
                 "SENTINEL entered an invalid runtime state",
             ));
@@ -1458,7 +1485,7 @@ impl SentinelSupervisor {
             if let Some(identity) = Self::running_identity(paths)? {
                 if identity.pid == child_pid {
                     if let Some(snapshot) = read_health(paths)? {
-                        if snapshot.state == "DEGRADED" {
+                        if snapshot.state == "DEGRADED" || snapshot.state == "ACTIVE" {
                             return Ok(identity);
                         }
                     }
@@ -1849,15 +1876,17 @@ pub fn sentinel_subsystem_status(status: &SentinelStatus) -> SubsystemStatus {
     if status.running {
         SubsystemStatus {
             name: "sentinel-engine",
-            state: if status.state == "DEGRADED" {
+            state: if status.state == "DEGRADED" || status.state == "ACTIVE" {
                 SubsystemState::Operational
             } else {
                 SubsystemState::Degraded
             },
-            detail: if status.state == "DEGRADED" {
+            detail: if status.state == "ACTIVE" {
+                "Independent background process is verified; all mandatory collectors are operational"
+            } else if status.state == "DEGRADED" {
                 "Independent background process is verified and reporting health"
             } else {
-                "Background process is running but its reported state is not degraded operational"
+                "Background process is running but its reported state is not operational"
             },
         }
     } else if status.state == "FAILED" {
@@ -2070,6 +2099,30 @@ mod tests {
         let error = ProcessIdentity::parse("format = tixsec-sentinel-pid-v1\npid = 123\n")
             .expect_err("missing identity fields must be rejected");
         assert!(error.to_string().contains("start time"));
+    }
+
+    #[test]
+    fn engine_state_requires_enabled_privileged_and_operational_collectors() {
+        let operational = |id: &str| CollectorStatus {
+            id: id.to_owned(),
+            state: CollectorState::Operational,
+            source: "test".to_owned(),
+            observations: 1,
+            last_success_unix: Some(1),
+            detail: "test".to_owned(),
+            monitoring_gap: None,
+        };
+        let collectors = vec![
+            operational("process"),
+            operational("network"),
+            operational("authentication"),
+            operational("file"),
+        ];
+        assert_eq!(engine_state_for(&collectors, true), "ACTIVE");
+        assert_eq!(engine_state_for(&collectors, false), "DEGRADED");
+        let mut degraded = collectors.clone();
+        degraded[2].state = CollectorState::Degraded;
+        assert_eq!(engine_state_for(&degraded, true), "DEGRADED");
     }
 
     #[test]

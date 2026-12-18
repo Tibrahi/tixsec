@@ -94,30 +94,6 @@ pub fn encode_route_request(ip: IpAddr, add: bool) -> Vec<u8> {
     message
 }
 
-pub fn encode_route_query(ip: IpAddr) -> Vec<u8> {
-    let (family, prefix_len, octets) = family_for(ip);
-    let mut body = Vec::new();
-    body.push(family as u8);
-    body.push(prefix_len);
-    body.push(0);
-    body.push(0);
-    body.push(RT_TABLE_MAIN);
-    body.push(RTPROT_STATIC);
-    body.push(0);
-    body.push(0);
-    body.extend_from_slice(&0u32.to_le_bytes());
-    push_attr(&mut body, RTA_DST, &octets);
-    let total_len = NLMSG_HEADER_LEN + body.len();
-    let mut message = Vec::with_capacity(total_len);
-    message.extend_from_slice(&(total_len as u32).to_le_bytes());
-    message.extend_from_slice(&RTM_GETROUTE.to_le_bytes());
-    message.extend_from_slice(&(NLM_F_REQUEST).to_le_bytes());
-    message.extend_from_slice(&2u32.to_le_bytes());
-    message.extend_from_slice(&0u32.to_le_bytes());
-    message.extend_from_slice(&body);
-    message
-}
-
 pub fn encode_route_dump_request(ip: IpAddr) -> Vec<u8> {
     let (family, _, _) = family_for(ip);
     let mut body = Vec::new();
@@ -517,8 +493,9 @@ mod tests {
 
     #[test]
     fn route_dump_parser_finds_blackhole_route() {
-        let mut message = vec![0u8; NLMSG_HEADER_LEN + RTMSG_LEN + 8];
-        message[0..4].copy_from_slice(&(message.len() as u32).to_le_bytes());
+        let total = (NLMSG_HEADER_LEN + RTMSG_LEN + 8) as u32;
+        let mut message = vec![0u8; total as usize];
+        message[0..4].copy_from_slice(&total.to_le_bytes());
         message[4..6].copy_from_slice(&RTM_NEWROUTE.to_le_bytes());
         message[NLMSG_HEADER_LEN + 7] = RTN_BLACKHOLE;
         let attr_offset = NLMSG_HEADER_LEN + RTMSG_LEN;

@@ -134,7 +134,7 @@ fn initialization_and_status_are_truthful() {
             "TIXSEC foundation initialized.",
             "Protection state: STOPPED",
             "SENTINEL can be started with 'tixsec sentinel start'.",
-            "Continuous protection is not active until monitoring phases are complete.",
+            "Start the engine with 'tixsec start' to evaluate protection gates.",
         ],
     );
     assert_success(
@@ -206,7 +206,7 @@ fn configuration_show_and_validate_use_persisted_settings() {
         &[
             "Configuration:",
             "Format version: 1",
-            "Protection enabled: false",
+            "Protection enabled: true",
             "protection_enabled does not make protection operational.",
         ],
     );
@@ -309,13 +309,13 @@ fn short_setup_dashboard_and_start_stop_commands_work() {
             "TIXSEC local state initialized.",
             "SENTINEL started and verified.",
             "Local setup complete.",
-            "Protection: DEGRADED",
+            "Protection: ACTIVE",
         ],
     );
     assert_success(
         &state,
         &["dashboard"],
-        &["TIXSEC", "Engine: RUNNING", "Protection: DEGRADED"],
+        &["TIXSEC", "Engine: RUNNING", "Protection: ACTIVE"],
     );
     assert_success(
         &state,
@@ -361,7 +361,7 @@ fn short_setup_dashboard_and_start_stop_commands_work() {
     assert_success(
         &state,
         &["start"],
-        &["TIXSEC started.", "Protection state: DEGRADED"],
+        &["TIXSEC started.", "Protection state: ACTIVE"],
     );
     assert_success(&state, &["stop"], &["TIXSEC stopped safely."]);
 }
@@ -439,7 +439,7 @@ fn local_uninstall_stops_engine_and_removes_verified_state() {
     assert_success(
         &state,
         &["setup"],
-        &["Local setup complete.", "Protection: DEGRADED"],
+        &["Local setup complete.", "Protection: ACTIVE"],
     );
     assert_success(
         &state,
@@ -464,7 +464,7 @@ fn older_local_state_is_repaired_with_missing_policy_files_before_start() {
     assert_success(
         &state,
         &["start"],
-        &["TIXSEC started.", "Protection state: DEGRADED"],
+        &["TIXSEC started.", "Protection state: ACTIVE"],
     );
     assert!(state.path.join("config/rules.conf").is_file());
     assert!(state.path.join("config/network-policy.conf").is_file());
@@ -479,20 +479,16 @@ fn sentinel_starts_independently_reports_degraded_and_stops_cleanly() {
     assert_success(
         &state,
         &["sentinel", "start"],
-        &[
-            "SENTINEL started and verified.",
-            "Protection state: DEGRADED",
-            "State is DEGRADED because required protection capabilities are incomplete.",
-        ],
+        &["SENTINEL started and verified.", "Protection state: ACTIVE"],
     );
     assert_success(
         &state,
         &["status"],
         &[
             "Installed: yes",
-            "Protection state: DEGRADED",
+            "Protection state: ACTIVE",
             "SENTINEL running: yes",
-            "sentinel-engine: operational (Independent background process is verified and reporting health)",
+            "sentinel-engine: operational (Independent background process is verified; all mandatory collectors are operational)",
             "system-observation: degraded (Initial Linux process/network collectors are active; monitoring gaps are explicit)",
             "Collectors:",
             "process:",
@@ -505,8 +501,8 @@ fn sentinel_starts_independently_reports_degraded_and_stops_cleanly() {
         &["sentinel", "status"],
         &[
             "SENTINEL running: yes",
-            "Reported state: DEGRADED",
-            "Reason: engine operational",
+            "Reported state: ACTIVE",
+            "Reason: all mandatory collectors are operational and protection is enabled",
         ],
     );
     assert_success(
@@ -568,10 +564,7 @@ fn sentinel_starts_independently_reports_degraded_and_stops_cleanly() {
     assert_success(
         &state,
         &["sentinel", "start"],
-        &[
-            "SENTINEL started and verified.",
-            "Protection state: DEGRADED",
-        ],
+        &["SENTINEL started and verified.", "Protection state: ACTIVE"],
     );
     let second_event_count = fs::read_to_string(&event_path)
         .expect("event store must remain readable")
@@ -609,10 +602,7 @@ fn sentinel_rejects_duplicate_start_and_recovers_from_invalid_configuration() {
     assert_success(
         &state,
         &["sentinel", "start"],
-        &[
-            "SENTINEL started and verified.",
-            "Protection state: DEGRADED",
-        ],
+        &["SENTINEL started and verified.", "Protection state: ACTIVE"],
     );
     let initial_sequence = read_sentinel_sequence(&state);
     std::thread::sleep(std::time::Duration::from_millis(800));
@@ -673,10 +663,7 @@ fn sentinel_rejects_duplicate_start_and_recovers_from_invalid_configuration() {
     assert_success(
         &state,
         &["sentinel", "start"],
-        &[
-            "SENTINEL started and verified.",
-            "Protection state: DEGRADED",
-        ],
+        &["SENTINEL started and verified.", "Protection state: ACTIVE"],
     );
     assert_success(
         &state,
@@ -692,10 +679,7 @@ fn corrupted_event_store_is_detected_by_terminal_verification() {
     assert_success(
         &state,
         &["sentinel", "start"],
-        &[
-            "SENTINEL started and verified.",
-            "Protection state: DEGRADED",
-        ],
+        &["SENTINEL started and verified.", "Protection state: ACTIVE"],
     );
     assert_success(
         &state,
@@ -749,10 +733,7 @@ fn real_network_connections_are_observed_associated_and_policy_evaluated() {
     assert_success(
         &state,
         &["sentinel", "start"],
-        &[
-            "SENTINEL started and verified.",
-            "Protection state: DEGRADED",
-        ],
+        &["SENTINEL started and verified.", "Protection state: ACTIVE"],
     );
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_success(
@@ -828,10 +809,7 @@ fn real_protected_file_changes_are_detected_and_persisted() {
     assert_success(
         &state,
         &["sentinel", "start"],
-        &[
-            "SENTINEL started and verified.",
-            "Protection state: DEGRADED",
-        ],
+        &["SENTINEL started and verified.", "Protection state: ACTIVE"],
     );
     std::thread::sleep(std::time::Duration::from_millis(150));
     fs::write(&protected, b"changed").expect("test must change protected file");
@@ -966,10 +944,7 @@ fn real_process_lifecycle_changes_are_persisted_with_stable_identity() {
     assert_success(
         &state,
         &["sentinel", "start"],
-        &[
-            "SENTINEL started and verified.",
-            "Protection state: DEGRADED",
-        ],
+        &["SENTINEL started and verified.", "Protection state: ACTIVE"],
     );
     let mut short_lived = std::process::Command::new("/bin/sleep")
         .arg("0.15")
@@ -1044,10 +1019,7 @@ fn configured_direct_sshd_log_is_monitored_and_produces_an_incident() {
     assert_success(
         &state,
         &["sentinel", "start"],
-        &[
-            "SENTINEL started and verified.",
-            "Protection state: DEGRADED",
-        ],
+        &["SENTINEL started and verified.", "Protection state: ACTIVE"],
     );
     std::thread::sleep(std::time::Duration::from_millis(150));
     let mut log = fs::OpenOptions::new()

@@ -91,7 +91,7 @@ Health snapshots include engine identity, runtime state, sequence, collector hea
 6. It records PID, kernel start-time ticks, and executable identity.
 7. It loads validated configuration and profile.
 8. It collects initial real Linux observations.
-9. It enters `DEGRADED`, never `ACTIVE`.
+9. It reports `ACTIVE` when all mandatory protection gates pass; otherwise `DEGRADED` with explicit gate reasons.
 10. The parent verifies the PID record and `DEGRADED` health before reporting success.
 
 ### 4.2 Collector execution

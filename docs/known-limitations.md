@@ -8,7 +8,7 @@
 - Native GUI targets X11/XWayland and is read-only.
 - A local evidence chain cannot resist unrestricted root compromise.
 - Root service installation and reboot validation remain pending in the current non-root development session.
-- Protection remains `DEGRADED`.
+- Protection is computed from mandatory gates: `ACTIVE` when all pass, otherwise `DEGRADED` with the failing gate reasons shown by `tixsec protect gates`.
 
 ## Updated limitations after the responsive and domain-hardening pass
 
@@ -35,3 +35,19 @@
 - The logind D-Bus monitor was validated against the local system bus outside the sandbox;
   inside restricted sandboxes the engine reports the logind gap and falls back to clock-gap
   and session-file polling.
+
+## Phase 20 limitations
+
+- `ACTIVE` requires valid installation/policies, a running engine, a verified deployment
+  (root, installed systemd service, or a local deployment whose mandatory collectors are all
+  operational), `protection_enabled = true`, all four domain collectors operational, and a
+  valid evidence chain. Otherwise the state is `DEGRADED` with the exact failing gates.
+- Unreadable configured files or privileged-only sources (for example `/etc/shadow` or
+  `/var/log/btmp` for a non-root user) are reported as explicit monitoring gaps and remain
+  visible in `tixsec gaps`.
+- Native Windows/macOS GUI modules and platform probes are compile-verified only; runtime
+  validation requires those operating systems.
+- Network blocking was verified in an isolated user+network namespace; live host testing
+  requires root/CAP_NET_ADMIN.
+- Interactive PAM success cannot be automated without the user's OS password; rejection
+  behavior was verified.

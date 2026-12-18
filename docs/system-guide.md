@@ -480,3 +480,25 @@ tixsec install                              # elevated native service installati
 `tixsec test login`, `tixsec test file`, and `tixsec test evaluate` never write simulated
 events or incidents into production records. Test data lives under
 `runtime/test-session/` and is cleared by `tixsec test stop`.
+
+
+## Protection state and gates
+
+Protection state is computed from mandatory gates rather than hard-coded:
+
+```bash
+tixsec protect gates
+```
+
+| Gate | Requirement |
+|---|---|
+| Installation and policies | State, configuration, profile, rules, network policy, enforcement policy valid |
+| Background engine | SENTINEL running and not failed |
+| Deployment verification | Root, installed systemd service, or a local deployment with all mandatory collectors operational |
+| Protection setting | `protection_enabled = true` (default for new setups; `tixsec protect enable`) |
+| Protection domains | `process`, `network`, `authentication`, `file` collectors all operational |
+| Evidence integrity | Event store and hash-linked evidence chain valid |
+
+`ACTIVE` means every mandatory gate passes. If any gate fails, the state is `DEGRADED` and
+`tixsec protect gates` shows the exact reason. Monitoring limitations (snapshot polling,
+unreadable files, privileged-only sources) stay visible in `tixsec gaps`.

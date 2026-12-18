@@ -305,8 +305,8 @@ pub fn capabilities() -> Vec<PlatformCapability> {
         },
         PlatformCapability {
             name: "gui",
-            native_interface: "Win32 GDI (wiring pending)",
-            available: false,
+            native_interface: "Win32 GDI dashboard (compile-verified)",
+            available: true,
         },
     ]
 }

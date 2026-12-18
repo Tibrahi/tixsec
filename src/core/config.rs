@@ -22,7 +22,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             format_version: 1,
-            protection_enabled: false,
+            protection_enabled: true,
             health_check_interval_ms: 1_000,
             event_queue_capacity: 10_000,
             evidence_retention_days: 365,
