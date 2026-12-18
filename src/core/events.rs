@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,7 @@ const RETENTION_FIELD_COUNT: usize = 6;
 const LOCK_EX: i32 = 2;
 const LOCK_UN: i32 = 8;
 
+#[cfg(unix)]
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
 }
@@ -263,15 +264,19 @@ impl EventStore {
             std::fs::create_dir_all(parent)
                 .map_err(|error| Error::io("failed to create event store directory", error))?;
         }
-        let mut file = OpenOptions::new()
-            .read(true)
-            .create(true)
-            .append(true)
-            .mode(0o600)
+        let mut options = OpenOptions::new();
+        options.read(true).create(true).append(true);
+        crate::platform::apply_file_mode(&mut options, 0o600);
+        let mut file = options
             .open(&self.path)
             .map_err(|error| Error::io("failed to open event store for append", error))?;
-        let fd = file.as_raw_fd();
-        let locked = unsafe { flock(fd, LOCK_EX) };
+        #[cfg(unix)]
+        let locked = {
+            let fd = file.as_raw_fd();
+            unsafe { flock(fd, LOCK_EX) }
+        };
+        #[cfg(not(unix))]
+        let locked = 0;
         if locked != 0 {
             return Err(Error::storage("failed to lock event store for append"));
         }
@@ -308,7 +313,9 @@ impl EventStore {
                 .map_err(|error| Error::io("failed to flush event record", error))?;
             Ok(record)
         })();
+        #[cfg(unix)]
         unsafe {
+            let fd = file.as_raw_fd();
             let _ = flock(fd, LOCK_UN);
         }
         let record = result?;
@@ -621,10 +628,10 @@ fn recover_partial_tail(path: &Path) -> Result<()> {
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
     let recovery_path = recovery_dir.join(format!("partial-{timestamp}.bin"));
-    let mut recovery_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    crate::platform::apply_file_mode(&mut options, 0o600);
+    let mut recovery_file = options
         .open(&recovery_path)
         .map_err(|error| Error::io("failed to preserve partial event record", error))?;
     recovery_file

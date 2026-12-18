@@ -5,7 +5,6 @@ use crate::core::sha256::sha256_hex;
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -119,10 +118,10 @@ impl EvidenceChain {
                 .map_err(|error| Error::io("failed to create evidence chain directory", error))?;
         }
         if !self.path.exists() {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
+            let mut options = OpenOptions::new();
+            options.create(true).append(true);
+            crate::platform::apply_file_mode(&mut options, 0o600);
+            options
                 .open(&self.path)
                 .map_err(|error| Error::io("failed to create evidence chain", error))?;
         }
@@ -150,10 +149,10 @@ impl EvidenceChain {
             )));
         }
         let mut appended = 0u64;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        crate::platform::apply_file_mode(&mut options, 0o600);
+        let mut file = options
             .open(&self.path)
             .map_err(|error| Error::io("failed to open evidence chain for append", error))?;
         let mut buffer = String::new();
@@ -260,10 +259,10 @@ impl EvidenceChain {
             buffer.push_str(&entry.render_line());
             buffer.push('\n');
         }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        crate::platform::apply_file_mode(&mut options, 0o600);
+        let mut file = options
             .open(&self.path)
             .map_err(|error| Error::io("failed to open evidence chain for append", error))?;
         file.write_all(buffer.as_bytes())

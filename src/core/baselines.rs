@@ -4,7 +4,6 @@ use crate::core::storage::StatePaths;
 use crate::core::store::{read_integrity_store, write_integrity_store};
 use std::fs::{self, File};
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -190,11 +189,11 @@ pub fn capture_file_baseline(path: &Path, now: u64) -> Result<FileBaseline> {
         path: path_text,
         entry_type: file_type.to_owned(),
         size: metadata.len(),
-        mode: metadata.mode(),
-        uid: metadata.uid(),
-        gid: metadata.gid(),
-        mtime: metadata.mtime(),
-        inode: metadata.ino(),
+        mode: crate::platform::metadata_mode(&metadata),
+        uid: crate::platform::metadata_uid(&metadata),
+        gid: crate::platform::metadata_gid(&metadata),
+        mtime: crate::platform::metadata_mtime(&metadata),
+        inode: crate::platform::metadata_ino(&metadata),
         sha256,
         recorded_unix: now,
     })
@@ -399,7 +398,7 @@ fn walk_startup(dir: &Path, depth: usize, out: &mut Vec<StartupEntry>, now: u64)
             out.push(StartupEntry {
                 path: path.to_string_lossy().into_owned(),
                 sha256,
-                mode: metadata.mode(),
+                mode: crate::platform::metadata_mode(&metadata),
                 recorded_unix: now,
             });
         }
@@ -423,7 +422,7 @@ pub fn capture_startup_entries() -> Result<Vec<StartupEntry>> {
                 out.push(StartupEntry {
                     path: root.to_string_lossy().into_owned(),
                     sha256,
-                    mode: metadata.mode(),
+                    mode: crate::platform::metadata_mode(&metadata),
                     recorded_unix: now,
                 });
             }

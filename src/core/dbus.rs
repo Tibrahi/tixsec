@@ -486,7 +486,7 @@ fn decode_string_at(bytes: &[u8], offset: usize) -> Result<String> {
         .ok_or_else(|| Error::lifecycle("D-Bus string length is truncated"))?
         as usize;
     let start = offset + 4;
-    let mut end = start
+    let end = start
         .checked_add(raw_length)
         .ok_or_else(|| Error::lifecycle("D-Bus string length is invalid"))?;
     if bytes.get(end).copied() != Some(0) {

@@ -24,3 +24,14 @@
 - File access monitoring is opt-in (`monitor_file_access = false` by default) to keep resource use and privacy minimal.
 - Retention compaction archives pruned event lines under `events/archive/` and writes a retention header; the evidence chain retains the full history, and verification matches retained events from the retention start sequence.
 - The deterministic evaluation suite measures only its own synthetic scenarios; it is a measurement basis, not a guarantee of 95% protection.
+
+## Phase 19 limitations
+
+- Windows/macOS native file/process/network collectors and native GUI are not wired yet;
+  `tixsec platform` marks them `pending`.
+- Windows service installation and macOS launchd installation are compile-checked only.
+- Operator authentication via PAM was validated for library availability and non-interactive
+  error handling; interactive password verification requires a real user password session.
+- The logind D-Bus monitor was validated against the local system bus outside the sandbox;
+  inside restricted sandboxes the engine reports the logind gap and falls back to clock-gap
+  and session-file polling.

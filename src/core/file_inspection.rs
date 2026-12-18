@@ -3,7 +3,6 @@ use crate::core::sha256::Sha256;
 use crate::core::storage::{write_private_atomic, StatePaths};
 use std::fs::{self, File};
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub const BAD_HASHES_FORMAT: &str = "tixsec-bad-hashes-v1";
@@ -124,7 +123,7 @@ fn is_executable_magic(header: &[u8]) -> bool {
 pub fn inspect_file(path: &Path, bad_hashes: &[(String, String)]) -> Result<FileInspection> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| Error::io("failed to inspect file metadata", error))?;
-    let mode = metadata.mode();
+    let mode = crate::platform::metadata_mode(&metadata);
     let name = path
         .file_name()
         .and_then(|value| value.to_str())

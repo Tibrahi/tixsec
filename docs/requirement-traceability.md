@@ -69,3 +69,14 @@
 | 95% objective measurement basis | `src/core/evaluation.rs`, `tixsec test evaluate` | Implemented; synthetic suite result 100% detection / 0% FP on 20 attack + 5 benign scenarios; not a guarantee |
 | Cross-platform Windows/macOS architecture | Not implemented in this pass | Remaining (Prompts 10–11) |
 | Installation without Rust/Git/package manager/database/runtime | Prebuilt archive + `scripts/install-prebuilt.sh` + `tixsec install` (root) | Linux implemented; root/reboot validation pending |
+
+## Phase 19 additions
+
+| Requirement | Implementation | Status |
+|---|---|---|
+| Native OS operator authentication | `src/core/operator_auth.rs` (PAM via dlopen on Unix), `src/platform/windows.rs` (`LogonUserW`) | Implemented; interactive PAM verification pending real-password session |
+| Configurable requirement for sensitive actions | `require_operator_auth` in `src/core/config.rs`; gates `contain`, `release`, `block`, `unblock` | Implemented and tested |
+| logind D-Bus lifecycle signals | `src/core/logind.rs` + sentinel lifecycle checks | Implemented; live connection verified outside sandbox |
+| Cross-platform platform layer | `src/platform/{mod,windows,macos}.rs` | Compile-verified for Windows x86_64 and macOS x86_64/aarch64 |
+| Cross-platform installers | `scripts/install-windows.ps1`, `scripts/install-macos.sh` | Added; runtime validation pending on target OS |
+| Native GUI parity (Windows/macOS) | Not implemented | Remaining |

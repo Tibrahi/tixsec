@@ -2,10 +2,10 @@ use std::fs::{DirBuilder, Metadata, OpenOptions};
 use std::io;
 use std::path::Path;
 
-#[cfg(target_os = "windows")]
-pub mod windows;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 pub const fn platform_name() -> &'static str {
     if cfg!(target_os = "linux") {
@@ -27,10 +27,6 @@ pub fn dir_builder_private() -> DirBuilder {
         builder.mode(0o700);
     }
     builder
-}
-
-pub fn apply_private_file_mode(options: &mut OpenOptions) {
-    apply_file_mode(options, 0o600);
 }
 
 pub fn apply_file_mode(options: &mut OpenOptions, mode: u32) {
@@ -68,19 +64,6 @@ pub fn set_private_dir(path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     {
         let _ = path;
-        Ok(())
-    }
-}
-
-pub fn set_file_mode(path: &Path, mode: u32) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
         Ok(())
     }
 }
@@ -159,10 +142,6 @@ pub fn metadata_ino(metadata: &Metadata) -> u64 {
 
 pub fn mode_is_executable(mode: u32) -> bool {
     mode & 0o111 != 0
-}
-
-pub fn file_mode(path: &Path) -> io::Result<u32> {
-    std::fs::metadata(path).map(|metadata| metadata_mode(&metadata))
 }
 
 pub fn is_private_dir_mode(mode: u32) -> bool {
@@ -266,6 +245,25 @@ mod tests {
         assert!(!platform_name().is_empty());
         let capabilities = native_capabilities();
         assert!(!capabilities.is_empty());
-        assert!(capabilities.iter().any(|capability| capability.name == "service"));
+        assert!(capabilities
+            .iter()
+            .any(|capability| capability.name == "service"));
     }
+}
+
+#[cfg(target_os = "windows")]
+pub fn verify_operator(
+    username: Option<&str>,
+) -> crate::core::error::Result<crate::core::operator_auth::OperatorVerification> {
+    windows::verify_operator(username)
+}
+
+#[cfg(target_os = "windows")]
+pub fn install_service() -> crate::core::error::Result<()> {
+    windows::install_service()
+}
+
+#[cfg(target_os = "macos")]
+pub fn install_service() -> crate::core::error::Result<()> {
+    macos::install_service()
 }

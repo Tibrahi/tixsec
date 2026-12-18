@@ -33,9 +33,19 @@ Current status:
 - **Evaluation harness complete:** `tixsec test evaluate` runs a deterministic synthetic
   attack and benign-control suite in isolated temporary storage and reports detection rate,
   false-positive rate, response accuracy, and resource consumption.
-- **Still pending:** Windows/macOS implementations, native D-Bus logind signal subscription,
-  operator re-authentication via PAM/OS auth, and privileged systemd/reboot validation.
-  Protection remains `DEGRADED`, never `ACTIVE`, because these gates are not yet verified.
+- **Operator authentication and lifecycle signals complete:** native OS re-authentication
+  via PAM (Linux/macOS) and `LogonUserW` (Windows), gated by `require_operator_auth`;
+  native logind D-Bus monitor for suspend/resume and session lock/unlock with clock-gap
+  fallback; `tixsec operator verify` and `tixsec protect auth on|off`.
+- **Cross-platform foundation compile-verified:** `src/platform` provides platform helpers
+  and a capability registry; Windows (`GetComputerNameW`, `GetUserNameW`,
+  `GlobalMemoryStatusEx`, `LogonUserW`, SCM service install) and macOS (`sysctlbyname`,
+  `libproc`, launchd plist) native modules pass `cargo check` for `x86_64-pc-windows-gnu`,
+  `x86_64-apple-darwin`, and `aarch64-apple-darwin`. Installers: `scripts/install-windows.ps1`
+  and `scripts/install-macos.sh`. `tixsec platform` shows capability status.
+- **Still pending:** Windows/macOS collector and native GUI runtime wiring, interactive PAM
+  password-session validation, and privileged systemd/reboot validation. Protection remains
+  `DEGRADED`, never `ACTIVE`, because these gates are not yet verified.
 
 TIXSEC persists events, evaluates deterministic detection rules, preserves hash-linked
 forensic evidence, supports authorized reversible process containment and network blocking,
@@ -106,6 +116,9 @@ tixsec maintenance compact --yes       # safe evidence retention compaction
 tixsec test evaluate                   # deterministic protection evaluation suite
 tixsec test logout | stop | show       # manage the isolated simulation session
 tixsec install                         # elevated native service installation
+tixsec platform                        # platform and native capability status
+tixsec operator verify                 # verify operator via native OS auth
+tixsec protect auth on|off             # require OS auth for sensitive actions
 ```
 
 For the full feature and command guide, see [Complete system guide](docs/system-guide.md).

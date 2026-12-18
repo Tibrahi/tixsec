@@ -22,6 +22,7 @@ use crate::core::incident::IncidentStore;
 use crate::core::lifecycle_monitor::{
     boot_id, boottime_seconds, monotonic_seconds, session_locked, suspend_gap_seconds,
 };
+#[cfg(unix)]
 use crate::core::logind::{LifecycleSignal, LogindMonitor};
 use crate::core::network_monitor::{
     capture_neighbors, capture_network_counters, detect_beaconing, detect_port_scan,
@@ -56,7 +57,7 @@ const SIGTERM: i32 = 15;
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
     fn setsid() -> i32;
@@ -266,6 +267,7 @@ pub struct SentinelEngine {
     last_boottime: Option<u64>,
     last_locked: Option<bool>,
     last_boot_id: Option<String>,
+    #[cfg(unix)]
     logind: Option<LogindMonitor>,
 }
 
@@ -320,6 +322,7 @@ impl SentinelEngine {
             last_boottime: boottime_seconds(),
             last_locked: session_locked(),
             last_boot_id: boot_id(),
+            #[cfg(unix)]
             logind: LogindMonitor::connect().ok(),
         };
         if let Err(error) = Config::initialize(&engine.paths.config) {
@@ -604,43 +607,51 @@ impl SentinelEngine {
     }
 
     fn run_lifecycle_checks(&mut self, now: u64) -> Result<()> {
-        let mut signals = Vec::new();
-        if let Some(monitor) = self.logind.as_mut() {
-            signals = monitor.poll_signals();
-        }
+        #[cfg(unix)]
         let mut handled_suspend = false;
-        for signal in signals {
-            let (operation, detail) = match signal {
-                LifecycleSignal::SuspendPreparing => {
-                    handled_suspend = true;
-                    ("system_suspend", "logind PrepareForSleep(true)")
+        #[cfg(not(unix))]
+        let handled_suspend = false;
+        #[cfg(unix)]
+        {
+            let mut signals = Vec::new();
+            if let Some(monitor) = self.logind.as_mut() {
+                signals = monitor.poll_signals();
+            }
+            for signal in signals {
+                let (operation, detail) = match signal {
+                    LifecycleSignal::SuspendPreparing => {
+                        handled_suspend = true;
+                        ("system_suspend", "logind PrepareForSleep(true)")
+                    }
+                    LifecycleSignal::Resumed => {
+                        handled_suspend = true;
+                        ("system_resume", "logind PrepareForSleep(false)")
+                    }
+                    LifecycleSignal::SessionLocked => {
+                        ("session_locked", "logind session Lock signal")
+                    }
+                    LifecycleSignal::SessionUnlocked => {
+                        ("session_unlocked", "logind session Unlock signal")
+                    }
+                };
+                self.append_event(EventInput {
+                    category: "device".to_owned(),
+                    source: "tixsec:lifecycle".to_owned(),
+                    observed_unix: now,
+                    collected_unix: now,
+                    quality: "native_logind_dbus_signal".to_owned(),
+                    actor: "system".to_owned(),
+                    process: "unavailable".to_owned(),
+                    resource: "power".to_owned(),
+                    operation: operation.to_owned(),
+                    result: "recorded".to_owned(),
+                    original: format!("signal={detail}"),
+                })?;
+                if matches!(signal, LifecycleSignal::SessionLocked) {
+                    self.last_locked = Some(true);
+                } else if matches!(signal, LifecycleSignal::SessionUnlocked) {
+                    self.last_locked = Some(false);
                 }
-                LifecycleSignal::Resumed => {
-                    handled_suspend = true;
-                    ("system_resume", "logind PrepareForSleep(false)")
-                }
-                LifecycleSignal::SessionLocked => ("session_locked", "logind session Lock signal"),
-                LifecycleSignal::SessionUnlocked => {
-                    ("session_unlocked", "logind session Unlock signal")
-                }
-            };
-            self.append_event(EventInput {
-                category: "device".to_owned(),
-                source: "tixsec:lifecycle".to_owned(),
-                observed_unix: now,
-                collected_unix: now,
-                quality: "native_logind_dbus_signal".to_owned(),
-                actor: "system".to_owned(),
-                process: "unavailable".to_owned(),
-                resource: "power".to_owned(),
-                operation: operation.to_owned(),
-                result: "recorded".to_owned(),
-                original: format!("signal={detail}"),
-            })?;
-            if matches!(signal, LifecycleSignal::SessionLocked) {
-                self.last_locked = Some(true);
-            } else if matches!(signal, LifecycleSignal::SessionUnlocked) {
-                self.last_locked = Some(false);
             }
         }
         if handled_suspend {
@@ -1086,9 +1097,9 @@ impl SentinelEngine {
             let path = std::path::Path::new(&event.resource);
             if event.operation == "file_created_event_observed" {
                 if let Ok(metadata) = fs::metadata(path) {
-                    use std::os::unix::fs::PermissionsExt;
-                    if metadata.permissions().mode() & 0o111 != 0
-                        && self.known_executables.insert(event.resource.clone())
+                    if crate::platform::mode_is_executable(crate::platform::metadata_mode(
+                        &metadata,
+                    )) && self.known_executables.insert(event.resource.clone())
                     {
                         self.append_event(EventInput {
                             category: "file_integrity".to_owned(),
@@ -1226,6 +1237,7 @@ impl SentinelEngine {
     }
 
     fn apply_logind_gap(&mut self) {
+        #[cfg(unix)]
         if self.logind.is_none() {
             self.monitoring_gaps.push(
                 "logind D-Bus lifecycle signals are unavailable; suspend, resume, and session lock events use clock-gap and session-file polling"
@@ -1973,6 +1985,7 @@ unsafe extern "C" fn request_stop(_signal_number: i32) {
     STOP_REQUESTED.store(true, Ordering::SeqCst);
 }
 
+#[cfg(unix)]
 fn install_signal_handlers() {
     unsafe {
         signal(SIGTERM, request_stop as *const () as usize);
@@ -1980,6 +1993,10 @@ fn install_signal_handlers() {
     }
 }
 
+#[cfg(not(unix))]
+fn install_signal_handlers() {}
+
+#[cfg(unix)]
 fn detach_session() -> Result<()> {
     let result = unsafe { setsid() };
     if result == -1 {
@@ -1995,6 +2012,12 @@ fn detach_session() -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(unix))]
+fn detach_session() -> Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
 fn send_terminate(pid: i32) -> Result<()> {
     let result = unsafe { kill(pid, SIGTERM) };
     if result != 0 {
@@ -2003,6 +2026,13 @@ fn send_terminate(pid: i32) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(not(unix))]
+fn send_terminate(_pid: i32) -> Result<()> {
+    Err(Error::lifecycle(
+        "native process termination is not implemented on this platform",
+    ))
 }
 
 #[cfg(test)]

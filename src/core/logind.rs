@@ -1,6 +1,6 @@
 use crate::core::dbus::{
-    aligned_offset, authenticate, encode_method_call, encode_strings, parse_header_fields,
-    padding_to_8,
+    aligned_offset, authenticate, encode_method_call, encode_strings, padding_to_8,
+    parse_header_fields,
 };
 use crate::core::error::{Error, Result};
 use std::io::{Read, Write};
@@ -55,9 +55,8 @@ impl LogindMonitor {
         monitor.add_match(
             "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'",
         )?;
-        monitor.add_match(
-            "type='signal',interface='org.freedesktop.login1.Session',member='Lock'",
-        )?;
+        monitor
+            .add_match("type='signal',interface='org.freedesktop.login1.Session',member='Lock'")?;
         monitor.add_match(
             "type='signal',interface='org.freedesktop.login1.Session',member='Unlock'",
         )?;
@@ -287,20 +286,39 @@ mod tests {
 
     #[test]
     fn prepare_for_sleep_signal_is_decoded() {
-        let message = encode_signal(7, LOGIND_MANAGER_INTERFACE, "PrepareForSleep", &1u32.to_le_bytes());
+        let message = encode_signal(
+            7,
+            LOGIND_MANAGER_INTERFACE,
+            "PrepareForSleep",
+            &1u32.to_le_bytes(),
+        );
         let (parsed, consumed) = parse_message(&message).unwrap();
         assert_eq!(consumed, message.len());
-        assert_eq!(decode_lifecycle_signal(&parsed), Some(LifecycleSignal::SuspendPreparing));
-        let resume = encode_signal(8, LOGIND_MANAGER_INTERFACE, "PrepareForSleep", &0u32.to_le_bytes());
+        assert_eq!(
+            decode_lifecycle_signal(&parsed),
+            Some(LifecycleSignal::SuspendPreparing)
+        );
+        let resume = encode_signal(
+            8,
+            LOGIND_MANAGER_INTERFACE,
+            "PrepareForSleep",
+            &0u32.to_le_bytes(),
+        );
         let (parsed, _) = parse_message(&resume).unwrap();
-        assert_eq!(decode_lifecycle_signal(&parsed), Some(LifecycleSignal::Resumed));
+        assert_eq!(
+            decode_lifecycle_signal(&parsed),
+            Some(LifecycleSignal::Resumed)
+        );
     }
 
     #[test]
     fn session_lock_signal_is_decoded() {
         let message = encode_signal(9, LOGIND_SESSION_INTERFACE, "Lock", &[]);
         let (parsed, _) = parse_message(&message).unwrap();
-        assert_eq!(decode_lifecycle_signal(&parsed), Some(LifecycleSignal::SessionLocked));
+        assert_eq!(
+            decode_lifecycle_signal(&parsed),
+            Some(LifecycleSignal::SessionLocked)
+        );
     }
 
     #[test]
@@ -312,7 +330,8 @@ mod tests {
     #[ignore = "requires a running local D-Bus system bus"]
     #[test]
     fn real_system_bus_logind_monitor_connects() {
-        let monitor = LogindMonitor::connect().expect("logind monitor must connect to the system bus");
+        let monitor =
+            LogindMonitor::connect().expect("logind monitor must connect to the system bus");
         drop(monitor);
     }
 }

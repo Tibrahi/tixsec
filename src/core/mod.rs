@@ -4,6 +4,7 @@ pub mod backup;
 pub mod baselines;
 pub mod config;
 pub mod correlation;
+#[cfg(unix)]
 pub mod dbus;
 pub mod detection;
 pub mod device_monitor;
@@ -18,18 +19,22 @@ pub mod humanize;
 pub mod incident;
 pub mod lifecycle;
 pub mod lifecycle_monitor;
+#[cfg(unix)]
 pub mod logind;
 pub mod maintenance;
+#[cfg(target_os = "linux")]
 pub mod network_block;
 pub mod network_monitor;
 pub mod network_policy;
 pub mod observation;
+pub mod operator_auth;
 pub mod process_monitor;
 pub mod profile;
 pub mod recovery;
 pub mod release;
 pub mod selftest;
 pub mod sentinel;
+#[cfg(target_os = "linux")]
 pub mod service;
 pub mod sha256;
 pub mod storage;
@@ -37,4 +42,3 @@ pub mod store;
 pub mod subsystem;
 pub mod system_monitor;
 pub mod test_session;
-pub mod operator_auth;

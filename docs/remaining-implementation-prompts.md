@@ -1,12 +1,10 @@
 # TixSec — Remaining-Build Prompt Pack
 
-> **Implementation status (updated):** Prompts 1–9 and 12 have been implemented for Linux
-> in the repository (responsive GUI/terminal, test-session isolation, storage completion,
-> file/device/network domain completion, lifecycle checks, CLI completion, evaluation
-> harness, and documentation/traceability). Prompts 10–11 (Windows/macOS platform layer and
-> native GUI parity) remain future work, along with PAM/OS operator re-authentication,
-> logind D-Bus signal subscription, and privileged systemd/reboot validation. See
-> `docs/phase-18-report.md` for verification evidence.
+> **Implementation status (updated):** Prompts 1–9, 10 (platform layer + Windows/macOS native
+> probes, compile-verified), and 12 have been implemented. Prompt 11 (Windows/macOS native GUI
+> parity) and full Windows/macOS collector runtime wiring remain future work, along with
+> interactive PAM verification and privileged systemd/reboot validation. See
+> `docs/phase-18-report.md` and `docs/phase-19-report.md` for verification evidence.
 
 This document contains the complete set of implementation prompts required to bring the
 current TixSec codebase (Linux Phases 0–17) to full alignment with `new.md`, including

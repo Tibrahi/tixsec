@@ -36,3 +36,16 @@ This release is not a complete production protection release. Protection reports
 
 Still pending: Windows/macOS support, PAM/OS operator re-authentication, logind D-Bus signal
 subscription, and privileged systemd/reboot validation. Protection remains `DEGRADED`.
+
+## Phase 19 update (operator auth, lifecycle signals, cross-platform foundation)
+
+- Native OS operator re-authentication (PAM on Linux/macOS, `LogonUserW` on Windows) with
+  `tixsec protect auth on|off` and `tixsec operator verify`; sensitive actions are gated when
+  enabled.
+- Native logind D-Bus signal monitor for suspend/resume and session lock/unlock with
+  clock-gap/session-file fallback; fixed D-Bus string body encoding.
+- Cross-platform platform layer (`src/platform`) with Windows/macOS native probe modules;
+  `cargo check` passes for Linux, Windows x86_64, and macOS x86_64/aarch64.
+- Windows PowerShell and macOS shell installers; `tixsec platform` capability status.
+- Remaining: Windows/macOS collector and GUI runtime wiring, privileged systemd/reboot
+  validation, interactive PAM verification session.

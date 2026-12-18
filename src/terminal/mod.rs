@@ -22,13 +22,15 @@ use crate::core::incident::{
 };
 use crate::core::lifecycle::{Application, ProtectionState};
 use crate::core::maintenance::{compact_retention, store_statuses};
+#[cfg(target_os = "linux")]
 use crate::core::network_block;
-use crate::core::operator_auth;
 use crate::core::network_policy::NetworkPolicy;
+use crate::core::operator_auth;
 use crate::core::profile::{AdministratorProfile, MachineProfile, PRODUCT_NAME, PRODUCT_VERSION};
 use crate::core::recovery;
 use crate::core::release::{create_package, default_package_path};
 use crate::core::sentinel::{SentinelEngine, SentinelSupervisor};
+#[cfg(target_os = "linux")]
 use crate::core::service::ServiceManager;
 use crate::core::storage::current_effective_uid;
 use crate::core::subsystem::SubsystemState;
@@ -63,6 +65,7 @@ Everyday use:
   tixsec protect backup add <name> <manifest>
   tixsec protect backup verify [name]
   tixsec protect scan <path>
+  tixsec platform           Platform and native capability status
   tixsec monitor            Monitoring status and gaps
   tixsec attempts [count]   Sign-in attempt history and patterns
   tixsec logs [count]       Plain-language security records
@@ -258,6 +261,7 @@ pub fn run(arguments: &[String]) -> Result<u8> {
                 "network unblock requires explicit approval: tixsec unblock <ip> --yes",
             ));
         }
+        #[cfg(target_os = "linux")]
         "block" if arguments.len() == 3 && arguments[2] == "--yes" => {
             let application = Application::new()?;
             let config = Config::load(&application.paths().config)?;
@@ -267,6 +271,7 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             println!("Rollback: tixsec unblock {} --yes", block.ip);
             0
         }
+        #[cfg(target_os = "linux")]
         "unblock" if arguments.len() == 3 && arguments[2] == "--yes" => {
             let application = Application::new()?;
             let config = Config::load(&application.paths().config)?;
@@ -275,6 +280,28 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             println!("Network block removed for {ip}");
             0
         }
+        #[cfg(not(target_os = "linux"))]
+        "block" if arguments.len() == 3 && arguments[2] == "--yes" => {
+            return Err(Error::lifecycle(
+                "network blocking is not implemented on this platform yet",
+            ));
+        }
+        #[cfg(not(target_os = "linux"))]
+        "unblock" if arguments.len() == 3 && arguments[2] == "--yes" => {
+            return Err(Error::lifecycle(
+                "network blocking is not implemented on this platform yet",
+            ));
+        }
+        #[cfg(not(target_os = "linux"))]
+        "network" if arguments.len() == 2 && arguments[1] == "blocks" => {
+            println!("Network blocking is not implemented on this platform yet.");
+            0
+        }
+        "platform" if arguments.len() == 1 => {
+            print_platform();
+            0
+        }
+        #[cfg(target_os = "linux")]
         "network" if arguments.len() == 2 && arguments[1] == "blocks" => {
             let application = Application::new()?;
             let blocks = network_block::load_blocks(application.paths())?;
@@ -402,6 +429,7 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             run_maintenance_compact()?;
             0
         }
+        #[cfg(target_os = "linux")]
         "install"
             if arguments.len() == 1 || (arguments.len() == 2 && arguments[1] == "--replace") =>
         {
@@ -409,6 +437,14 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             let report = ServiceManager::install(replace)?;
             print_service_install_report(&report);
             println!("TIXSEC installed as a native system service.");
+            0
+        }
+        #[cfg(not(target_os = "linux"))]
+        "install"
+            if arguments.len() == 1 || (arguments.len() == 2 && arguments[1] == "--replace") =>
+        {
+            crate::platform::install_service()?;
+            println!("TIXSEC native service installation completed.");
             0
         }
         "protect" => {
@@ -543,22 +579,42 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             println!("Package SHA-256: {}", report.sha256);
             0
         }
+        #[cfg(target_os = "linux")]
         "upgrade" if arguments.len() == 1 => {
             let report = ServiceManager::install(true)?;
             print_service_install_report(&report);
             println!("Configuration and local state were preserved.");
             0
         }
+        #[cfg(not(target_os = "linux"))]
+        "upgrade" if arguments.len() == 1 => {
+            crate::platform::install_service()?;
+            println!("TIXSEC native service installation completed.");
+            0
+        }
+        #[cfg(target_os = "linux")]
         "enable" if arguments.len() == 1 => {
             let report = ServiceManager::install(false)?;
             print_service_install_report(&report);
             0
         }
+        #[cfg(not(target_os = "linux"))]
+        "enable" if arguments.len() == 1 => {
+            crate::platform::install_service()?;
+            0
+        }
+        #[cfg(target_os = "linux")]
         "disable" if arguments.len() == 1 => {
             ServiceManager::uninstall()?;
             println!("TIXSEC native system service stopped and removed.");
             println!("Local state was preserved.");
             0
+        }
+        #[cfg(not(target_os = "linux"))]
+        "disable" if arguments.len() == 1 => {
+            return Err(Error::lifecycle(
+                "native service removal is not implemented on this platform yet",
+            ));
         }
         "update" if arguments.len() == 1 => {
             return Err(Error::invalid_argument(
@@ -727,19 +783,23 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             print_event_tail(count)?;
             0
         }
+        #[cfg(target_os = "linux")]
         "service" if arguments.len() == 2 && arguments[1] == "unit-preview" => {
             print!("{}", ServiceManager::unit_definition());
             0
         }
+        #[cfg(target_os = "linux")]
         "service" if arguments.len() == 2 && arguments[1] == "status" => {
             print_service_status()?;
             0
         }
+        #[cfg(target_os = "linux")]
         "service" if arguments.len() == 2 && arguments[1] == "install" => {
             let report = ServiceManager::install(false)?;
             print_service_install_report(&report);
             0
         }
+        #[cfg(target_os = "linux")]
         "service"
             if arguments.len() == 3 && arguments[1] == "install" && arguments[2] == "--replace" =>
         {
@@ -747,10 +807,16 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             print_service_install_report(&report);
             0
         }
+        #[cfg(target_os = "linux")]
         "service" if arguments.len() == 2 && arguments[1] == "uninstall" => {
             ServiceManager::uninstall()?;
             println!("TIXSEC native system service stopped and removed.");
             println!("Installed binary and local state were preserved.");
+            0
+        }
+        #[cfg(not(target_os = "linux"))]
+        "service" if arguments.len() == 2 => {
+            print_service_status()?;
             0
         }
         "profile" if arguments.len() == 1 => {
@@ -839,6 +905,7 @@ fn uninstall_local_tixsec() -> Result<()> {
     let mut application = Application::new()?;
     let root = application.paths().root.clone();
     let effective_uid = current_effective_uid()?;
+    #[cfg(target_os = "linux")]
     if effective_uid == Some(0) {
         let service = ServiceManager::inspect()?;
         if service.unit_installed {
@@ -847,6 +914,8 @@ fn uninstall_local_tixsec() -> Result<()> {
             ));
         }
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = effective_uid;
     if !root.exists() {
         println!("TIXSEC local state is already removed.");
         return Ok(());
@@ -1295,14 +1364,18 @@ fn print_gaps_command() -> Result<()> {
 }
 
 fn run_diagnostics() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let application = Application::new()?;
     let paths = application.paths();
     let mut failures = 0u32;
     let mut warnings = 0u32;
 
     let state_ok = std::fs::metadata(&paths.root)
-        .map(|metadata| metadata.is_dir() && metadata.permissions().mode() & 0o777 == 0o700)
+        .map(|metadata| {
+            metadata.is_dir()
+                && crate::platform::is_private_dir_mode(
+                    crate::platform::metadata_mode(&metadata) & 0o777,
+                )
+        })
         .unwrap_or(false);
     report_check(
         "state-directory",
@@ -2449,6 +2522,7 @@ fn print_event_tail(count: usize) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn print_service_status() -> Result<()> {
     let status = ServiceManager::inspect()?;
     println!("Service unit installed: {}", yes_no(status.unit_installed));
@@ -2479,6 +2553,7 @@ fn print_service_status() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn print_service_install_report(report: &crate::core::service::ServiceInstallReport) {
     println!(
         "Native systemd manager reload verified: {}",
@@ -2495,6 +2570,44 @@ fn print_service_install_report(report: &crate::core::service::ServiceInstallRep
     }
     println!("Protection state: {}", ProtectionState::Degraded.label());
     println!("State is DEGRADED because required protection capabilities are incomplete.");
+}
+
+#[cfg(not(target_os = "linux"))]
+fn print_service_status() -> Result<()> {
+    println!("Platform: {}", crate::platform::platform_name());
+    println!("Native service integration is available through 'tixsec install'.");
+    println!("Platform capabilities:");
+    for capability in crate::platform::native_capabilities() {
+        println!(
+            "  {:<24} {:<8} {}",
+            capability.name,
+            if capability.available {
+                "ready"
+            } else {
+                "pending"
+            },
+            capability.native_interface
+        );
+    }
+    Ok(())
+}
+
+fn print_platform() {
+    println!("Platform: {}", crate::platform::platform_name());
+    println!("{}", crate::platform::platform_summary());
+    println!("Native capability status:");
+    for capability in crate::platform::native_capabilities() {
+        println!(
+            "  {:<24} {:<8} {}",
+            capability.name,
+            if capability.available {
+                "ready"
+            } else {
+                "pending"
+            },
+            capability.native_interface
+        );
+    }
 }
 
 fn yes_no(value: bool) -> &'static str {

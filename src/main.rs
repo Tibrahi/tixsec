@@ -1,5 +1,14 @@
 mod core;
+#[cfg(unix)]
 mod gui;
+#[cfg(not(unix))]
+mod gui {
+    pub fn run() -> crate::core::error::Result<()> {
+        Err(crate::core::error::Error::lifecycle(
+            "native graphical dashboard is not implemented on this platform; use 'tixsec dashboard'",
+        ))
+    }
+}
 mod platform;
 mod terminal;
 

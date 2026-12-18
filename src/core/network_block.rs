@@ -118,6 +118,120 @@ pub fn encode_route_query(ip: IpAddr) -> Vec<u8> {
     message
 }
 
+pub fn encode_route_dump_request(ip: IpAddr) -> Vec<u8> {
+    let (family, _, _) = family_for(ip);
+    let mut body = Vec::new();
+    body.push(family as u8);
+    body.push(0);
+    body.push(0);
+    body.push(0);
+    body.push(0);
+    body.push(0);
+    body.push(0);
+    body.push(0);
+    body.extend_from_slice(&0u32.to_le_bytes());
+    let total_len = NLMSG_HEADER_LEN + body.len();
+    let mut message = Vec::with_capacity(total_len);
+    message.extend_from_slice(&(total_len as u32).to_le_bytes());
+    message.extend_from_slice(&RTM_GETROUTE.to_le_bytes());
+    message.extend_from_slice(&(NLM_F_REQUEST | 0x300).to_le_bytes());
+    message.extend_from_slice(&3u32.to_le_bytes());
+    message.extend_from_slice(&0u32.to_le_bytes());
+    message.extend_from_slice(&body);
+    message
+}
+
+fn route_attr_ipv4(body: &[u8]) -> Option<[u8; 4]> {
+    let mut offset = RTMSG_LEN;
+    while offset + 4 <= body.len() {
+        let length = u16::from_le_bytes([body[offset], body[offset + 1]]) as usize;
+        let attr_type = u16::from_le_bytes([body[offset + 2], body[offset + 3]]);
+        if length < 4 || offset + length > body.len() {
+            break;
+        }
+        if attr_type == RTA_DST && length >= 8 {
+            return Some([
+                body[offset + 4],
+                body[offset + 5],
+                body[offset + 6],
+                body[offset + 7],
+            ]);
+        }
+        offset += (length + 3) & !3;
+    }
+    None
+}
+
+fn route_attr_ipv6(body: &[u8]) -> Option<[u8; 16]> {
+    let mut offset = RTMSG_LEN;
+    while offset + 4 <= body.len() {
+        let length = u16::from_le_bytes([body[offset], body[offset + 1]]) as usize;
+        let attr_type = u16::from_le_bytes([body[offset + 2], body[offset + 3]]);
+        if length < 4 || offset + length > body.len() {
+            break;
+        }
+        if attr_type == RTA_DST && length >= 20 {
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(&body[offset + 4..offset + 20]);
+            return Some(octets);
+        }
+        offset += (length + 3) & !3;
+    }
+    None
+}
+
+pub fn parse_route_dump_message(buffer: &[u8], target: IpAddr) -> Result<(bool, bool)> {
+    let mut offset = 0usize;
+    let mut found = false;
+    let mut done = false;
+    while offset + NLMSG_HEADER_LEN <= buffer.len() {
+        let length = u32::from_le_bytes(
+            buffer[offset..offset + 4]
+                .try_into()
+                .map_err(|_| Error::lifecycle("netlink dump length is invalid"))?,
+        ) as usize;
+        if length < NLMSG_HEADER_LEN || offset + length > buffer.len() {
+            break;
+        }
+        let message_type = u16::from_le_bytes([buffer[offset + 4], buffer[offset + 5]]);
+        let body = &buffer[offset + NLMSG_HEADER_LEN..offset + length];
+        match message_type {
+            3 => {
+                done = true;
+                break;
+            }
+            NLMSG_ERROR => {
+                if body.len() >= 4 {
+                    let code = i32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+                    if code != 0 {
+                        return Err(Error::lifecycle(format!(
+                            "netlink route dump failed with error {}",
+                            -code
+                        )));
+                    }
+                }
+            }
+            RTM_NEWROUTE if body.len() >= RTMSG_LEN => {
+                let route_type = body[7];
+                let matches = match target {
+                    IpAddr::V4(address) => {
+                        route_attr_ipv4(body).map(|octets| octets == address.octets())
+                    }
+                    IpAddr::V6(address) => {
+                        route_attr_ipv6(body).map(|octets| octets == address.octets())
+                    }
+                };
+                if route_type == RTN_BLACKHOLE && matches == Some(true) {
+                    found = true;
+                }
+            }
+            _ => {}
+        }
+        offset += (length + 3) & !3;
+    }
+    Ok((done, found))
+}
+
 pub fn parse_route_reply_blackhole(buffer: &[u8]) -> Result<bool> {
     if buffer.len() < NLMSG_HEADER_LEN {
         return Err(Error::lifecycle("netlink route reply is truncated"));
@@ -197,14 +311,55 @@ extern "C" {
     fn libc_recv(socket: i32, buffer: *mut u8, length: usize, flags: i32) -> isize;
 }
 
+fn netlink_dump_has_blackhole(ip: IpAddr) -> Result<bool> {
+    let fd = unsafe { libc_socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE) };
+    if fd < 0 {
+        return Err(Error::lifecycle(
+            "failed to open a native netlink route socket",
+        ));
+    }
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    let request = encode_route_dump_request(ip);
+    let mut request_copy = request.clone();
+    let sent = unsafe {
+        libc_sendto(
+            owned.as_raw_fd(),
+            request_copy.as_mut_ptr(),
+            request_copy.len(),
+            0,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if sent < 0 {
+        return Err(Error::lifecycle(
+            "netlink route dump request failed (administrator permission is required)",
+        ));
+    }
+    let mut found = false;
+    for _ in 0..64 {
+        let mut response = vec![0u8; 65_536];
+        let received =
+            unsafe { libc_recv(owned.as_raw_fd(), response.as_mut_ptr(), response.len(), 0) };
+        if received <= 0 {
+            break;
+        }
+        let (done, message_found) = parse_route_dump_message(&response[..received as usize], ip)?;
+        if message_found {
+            found = true;
+        }
+        if done {
+            break;
+        }
+    }
+    Ok(found)
+}
+
 fn apply_route_block(ip: IpAddr) -> Result<()> {
     let request = encode_route_request(ip, true);
     let reply = netlink_exchange(&request)?;
     let _ = parse_route_reply_blackhole(&reply)?;
-    let query = encode_route_query(ip);
-    let verify = netlink_exchange(&query)?;
-    let verified = parse_route_reply_blackhole(&verify)?;
-    if !verified {
+    if !netlink_dump_has_blackhole(ip)? {
         let _ = netlink_exchange(&encode_route_request(ip, false));
         return Err(Error::lifecycle(
             "network block was not verified after it was requested",
@@ -217,6 +372,9 @@ fn remove_route_block(ip: IpAddr) -> Result<()> {
     let request = encode_route_request(ip, false);
     let reply = netlink_exchange(&request)?;
     let _ = parse_route_reply_blackhole(&reply)?;
+    if netlink_dump_has_blackhole(ip)? {
+        return Err(Error::lifecycle("network block removal was not verified"));
+    }
     Ok(())
 }
 
@@ -355,6 +513,24 @@ mod tests {
         error[4..6].copy_from_slice(&NLMSG_ERROR.to_le_bytes());
         error[NLMSG_HEADER_LEN..NLMSG_HEADER_LEN + 4].copy_from_slice(&0i32.to_le_bytes());
         assert!(!parse_route_reply_blackhole(&error).unwrap());
+    }
+
+    #[test]
+    fn route_dump_parser_finds_blackhole_route() {
+        let mut message = vec![0u8; NLMSG_HEADER_LEN + RTMSG_LEN + 8];
+        message[0..4].copy_from_slice(&(message.len() as u32).to_le_bytes());
+        message[4..6].copy_from_slice(&RTM_NEWROUTE.to_le_bytes());
+        message[NLMSG_HEADER_LEN + 7] = RTN_BLACKHOLE;
+        let attr_offset = NLMSG_HEADER_LEN + RTMSG_LEN;
+        message[attr_offset..attr_offset + 2].copy_from_slice(&8u16.to_le_bytes());
+        message[attr_offset + 2..attr_offset + 4].copy_from_slice(&RTA_DST.to_le_bytes());
+        message[attr_offset + 4..attr_offset + 8].copy_from_slice(&[203, 0, 113, 7]);
+        let target: IpAddr = "203.0.113.7".parse().unwrap();
+        let (done, found) = parse_route_dump_message(&message, target).unwrap();
+        assert!(!done);
+        assert!(found);
+        let other: IpAddr = "203.0.113.8".parse().unwrap();
+        assert!(!parse_route_dump_message(&message, other).unwrap().1);
     }
 
     #[test]

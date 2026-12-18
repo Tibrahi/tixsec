@@ -3,8 +3,7 @@ use crate::core::error::{Error, Result};
 use crate::core::events::{EventInput, EventRecord, EventStore};
 use crate::core::incident::IncidentStore;
 use crate::core::storage::{write_private_atomic, StatePaths};
-use std::fs::{self, DirBuilder};
-use std::os::unix::fs::DirBuilderExt;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -113,9 +112,9 @@ pub fn events_path(paths: &StatePaths) -> PathBuf {
 
 fn ensure_dir(dir: &Path) -> Result<()> {
     if !dir.exists() {
-        DirBuilder::new()
+        let mut builder = crate::platform::dir_builder_private();
+        builder
             .recursive(true)
-            .mode(0o700)
             .create(dir)
             .map_err(|error| Error::io("failed to create the test session directory", error))?;
     }

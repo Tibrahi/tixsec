@@ -25,34 +25,29 @@ pub fn require_operator_if_configured(config: &Config, action: &str) -> Result<(
 }
 
 pub fn verify_operator(username: Option<&str>) -> Result<OperatorVerification> {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         verify_operator_pam(username)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     {
-        let _ = username;
-        Err(Error::permission(
-            "native operator authentication is not implemented on this platform",
-        ))
+        crate::platform::verify_operator(username)
     }
 }
 
-
-
 pub fn pam_library_available() -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
-        linux_pam::library_available()
+        unix_pam::library_available()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     {
         false
     }
 }
 
-#[cfg(target_os = "linux")]
-mod linux_pam {
+#[cfg(unix)]
+mod unix_pam {
     use super::*;
 
     const RTLD_NOW: c_int = 2;
@@ -75,6 +70,7 @@ mod linux_pam {
         fn tcsetattr(fd: c_int, action: c_int, termios: *const Termios) -> c_int;
     }
 
+    #[cfg(target_os = "linux")]
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct Termios {
@@ -86,6 +82,19 @@ mod linux_pam {
         c_cc: [u8; 32],
         c_ispeed: u32,
         c_ospeed: u32,
+    }
+
+    #[cfg(target_os = "macos")]
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Termios {
+        c_iflag: u64,
+        c_oflag: u64,
+        c_cflag: u64,
+        c_lflag: u64,
+        c_cc: [u8; 20],
+        c_ispeed: u64,
+        c_ospeed: u64,
     }
 
     #[repr(C)]
@@ -137,8 +146,8 @@ mod linux_pam {
             return PAM_CONV_ERR;
         }
         let context = &*(appdata_ptr as *const AuthContext);
-        let responses = calloc(num_msg as usize, std::mem::size_of::<PamResponse>())
-            as *mut PamResponse;
+        let responses =
+            calloc(num_msg as usize, std::mem::size_of::<PamResponse>()) as *mut PamResponse;
         if responses.is_null() {
             return PAM_BUF_ERR;
         }
@@ -161,8 +170,17 @@ mod linux_pam {
         PAM_SUCCESS
     }
 
+    #[cfg(target_os = "macos")]
+    const PAM_LIBRARY: &str = "libpam.2.dylib";
+    #[cfg(not(target_os = "macos"))]
+    const PAM_LIBRARY: &str = "libpam.so.0";
+
+    fn pam_library_name() -> &'static str {
+        PAM_LIBRARY
+    }
+
     pub fn library_available() -> bool {
-        let name = CString::new("libpam.so.0").unwrap_or_default();
+        let name = CString::new(PAM_LIBRARY).unwrap_or_default();
         let handle = unsafe { dlopen(name.as_ptr(), RTLD_NOW) };
         if handle.is_null() {
             false
@@ -187,12 +205,23 @@ mod linux_pam {
             let mut termios = std::mem::MaybeUninit::<Termios>::uninit();
             if tcgetattr(0, termios.as_mut_ptr()) == 0 {
                 let original = termios.assume_init();
+                #[cfg(target_os = "linux")]
                 let hidden = Termios {
                     c_iflag: original.c_iflag,
                     c_oflag: original.c_oflag,
                     c_cflag: original.c_cflag,
                     c_lflag: original.c_lflag & !ECHO,
                     c_line: original.c_line,
+                    c_cc: original.c_cc,
+                    c_ispeed: original.c_ispeed,
+                    c_ospeed: original.c_ospeed,
+                };
+                #[cfg(not(target_os = "linux"))]
+                let hidden = Termios {
+                    c_iflag: original.c_iflag,
+                    c_oflag: original.c_oflag,
+                    c_cflag: original.c_cflag,
+                    c_lflag: original.c_lflag & !(ECHO as u64),
                     c_cc: original.c_cc,
                     c_ispeed: original.c_ispeed,
                     c_ospeed: original.c_ospeed,
@@ -212,7 +241,9 @@ mod linux_pam {
         println!();
         read.map_err(|error| Error::io("failed to read operator password", error))?;
         if line.is_empty() {
-            return Err(Error::invalid_argument("operator password was not provided"));
+            return Err(Error::invalid_argument(
+                "operator password was not provided",
+            ));
         }
         Ok(line.trim_end_matches(['\r', '\n']).to_owned())
     }
@@ -228,15 +259,16 @@ mod linux_pam {
                 })?,
         };
         let password = read_password_hidden(&format!("OS password for {account}: "))?;
-        let service = CString::new("tixsec").map_err(|_| Error::lifecycle("invalid PAM service"))?;
+        let service =
+            CString::new("tixsec").map_err(|_| Error::lifecycle("invalid PAM service"))?;
         let user = CString::new(account.clone())
             .map_err(|_| Error::invalid_argument("account name contains invalid characters"))?;
         let mut context = AuthContext {
             username: account.clone(),
             password: password.clone(),
         };
-        let library_name =
-            CString::new("libpam.so.0").map_err(|_| Error::lifecycle("invalid PAM library name"))?;
+        let library_name = CString::new(pam_library_name())
+            .map_err(|_| Error::lifecycle("invalid PAM library name"))?;
         unsafe {
             let library = dlopen(library_name.as_ptr(), RTLD_NOW);
             if library.is_null() {
@@ -257,15 +289,15 @@ mod linux_pam {
                 ));
             }
             let pam_start: PamStart = std::mem::transmute(pam_start_symbol);
-            let pam_authenticate: PamAuthenticate =
-                std::mem::transmute(pam_authenticate_symbol);
+            let pam_authenticate: PamAuthenticate = std::mem::transmute(pam_authenticate_symbol);
             let pam_end: PamEnd = std::mem::transmute(pam_end_symbol);
             let conversation = PamConv {
                 conv: Some(conversation),
                 appdata_ptr: &mut context as *mut AuthContext as *mut c_void,
             };
             let mut handle: *mut c_void = ptr::null_mut();
-            let start_status = pam_start(service.as_ptr(), user.as_ptr(), &conversation, &mut handle);
+            let start_status =
+                pam_start(service.as_ptr(), user.as_ptr(), &conversation, &mut handle);
             if start_status != PAM_SUCCESS {
                 let _ = dlclose(library);
                 return Err(Error::permission(format!(
@@ -289,8 +321,8 @@ mod linux_pam {
     }
 }
 
-#[cfg(target_os = "linux")]
-use linux_pam::verify_operator_pam;
+#[cfg(unix)]
+use unix_pam::verify_operator_pam;
 
 #[cfg(test)]
 mod tests {

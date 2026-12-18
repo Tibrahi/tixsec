@@ -4,7 +4,6 @@ use crate::core::sha256::Sha256;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -35,6 +34,21 @@ extern "C" {
     fn fcntl(file_descriptor: i32, command: i32, argument: i64) -> i32;
     fn read(file_descriptor: i32, buffer: *mut std::ffi::c_void, count: usize) -> isize;
     fn close(file_descriptor: i32) -> i32;
+}
+
+#[cfg(not(target_os = "linux"))]
+unsafe fn inotify_add_watch(_file_descriptor: i32, _path: *const i8, _mask: u32) -> i32 {
+    -1
+}
+
+#[cfg(not(target_os = "linux"))]
+unsafe fn read(_file_descriptor: i32, _buffer: *mut std::ffi::c_void, _count: usize) -> isize {
+    -1
+}
+
+#[cfg(not(target_os = "linux"))]
+unsafe fn close(_file_descriptor: i32) -> i32 {
+    0
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -509,9 +523,9 @@ fn file_state(metadata: &fs::Metadata, hash: Option<String>) -> FileState {
         mtime_nanoseconds: modified
             .map(|value| value.subsec_nanos() as i64)
             .unwrap_or_default(),
-        uid: metadata.uid(),
-        gid: metadata.gid(),
-        mode: metadata.permissions().mode() & 0o7777,
+        uid: crate::platform::metadata_uid(&metadata),
+        gid: crate::platform::metadata_gid(&metadata),
+        mode: crate::platform::metadata_mode(&metadata) & 0o7777,
         hash,
     }
 }

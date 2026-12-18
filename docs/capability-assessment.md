@@ -92,3 +92,15 @@ This assessment is Linux-first. No capability is considered operational beyond i
 | Concurrent event append safety | Native `flock` serialisation | Implemented and verified |
 | Deterministic evaluation suite | `tixsec test evaluate` | Implemented; 20 attack + 5 benign scenarios |
 | Cross-platform Windows/macOS | Not implemented | Remaining |
+
+## E. Phase 19 additions
+
+| Capability | Native interface | Result |
+|---|---|---|
+| Operator re-authentication (Linux/macOS) | PAM via dynamic OS library loading + termios hidden prompt | Implemented; library probe and error paths tested |
+| Operator re-authentication (Windows) | `LogonUserW` + console mode hidden prompt | Implemented; compile-verified |
+| logind lifecycle signals | Native D-Bus system-bus client (`PrepareForSleep`, `Lock`, `Unlock`) | Implemented; live connection verified outside sandbox |
+| Platform abstraction | `src/platform` helpers + capability registry | Implemented and compile-verified on 4 targets |
+| Windows native probes | `GetComputerNameW`, `GetUserNameW`, `GlobalMemoryStatusEx`, SCM service install | Compile-verified |
+| macOS native probes | `sysctlbyname`, `libproc`, launchd plist generation | Compile-verified |
+| Platform status command | `tixsec platform` | Implemented |
