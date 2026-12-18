@@ -13,6 +13,7 @@ pub struct Config {
     pub event_queue_capacity: u64,
     pub evidence_retention_days: u64,
     pub protected_paths: Vec<PathBuf>,
+    pub authentication_logs: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -29,6 +30,10 @@ impl Default for Config {
                 PathBuf::from("/etc/sudoers"),
                 PathBuf::from("/etc/ssh/sshd_config"),
                 PathBuf::from("/etc/systemd/system"),
+            ],
+            authentication_logs: vec![
+                PathBuf::from("/var/log/auth.log"),
+                PathBuf::from("/var/log/secure"),
             ],
         }
     }
@@ -73,18 +78,40 @@ impl Config {
                 ));
             }
         }
+        if self.authentication_logs.is_empty() || self.authentication_logs.len() > 64 {
+            return Err(Error::configuration(
+                "between 1 and 64 authentication log paths are required",
+            ));
+        }
+        for path in &self.authentication_logs {
+            let text = path.to_string_lossy();
+            if !path.is_absolute()
+                || text.contains(',')
+                || text.contains('\n')
+                || text.contains('\r')
+            {
+                return Err(Error::configuration(
+                    "authentication log paths must be absolute and cannot contain commas or line breaks",
+                ));
+            }
+        }
         Ok(())
     }
 
     pub fn render(&self) -> String {
         format!(
-            "format = {CONFIG_FORMAT}\nformat_version = {}\nprotection_enabled = {}\nhealth_check_interval_ms = {}\nevent_queue_capacity = {}\nevidence_retention_days = {}\nprotected_paths = {}\n",
+            "format = {CONFIG_FORMAT}\nformat_version = {}\nprotection_enabled = {}\nhealth_check_interval_ms = {}\nevent_queue_capacity = {}\nevidence_retention_days = {}\nprotected_paths = {}\nauthentication_logs = {}\n",
             self.format_version,
             render_bool(self.protection_enabled),
             self.health_check_interval_ms,
             self.event_queue_capacity,
             self.evidence_retention_days,
             self.protected_paths
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            self.authentication_logs
                 .iter()
                 .map(|path| path.display().to_string())
                 .collect::<Vec<_>>()
@@ -155,6 +182,9 @@ impl Config {
                 "protected_paths" => {
                     values.protected_paths = Some(parse_paths(value, line_number + 1)?)
                 }
+                "authentication_logs" => {
+                    values.authentication_logs = Some(parse_paths(value, line_number + 1)?)
+                }
                 _ => {
                     return Err(Error::configuration(format!(
                         "unknown configuration key '{key}' on line {}",
@@ -187,7 +217,10 @@ impl Config {
                 .ok_or_else(|| Error::configuration("evidence_retention_days is required"))?,
             protected_paths: values
                 .protected_paths
-                .ok_or_else(|| Error::configuration("protected_paths is required"))?,
+                .unwrap_or_else(|| Config::default().protected_paths),
+            authentication_logs: values
+                .authentication_logs
+                .unwrap_or_else(|| Config::default().authentication_logs),
         };
         if config.format_version as u64 != values.format_version.unwrap_or_default() {
             return Err(Error::configuration(
@@ -207,6 +240,7 @@ struct ParsedConfig {
     event_queue_capacity: Option<u64>,
     evidence_retention_days: Option<u64>,
     protected_paths: Option<Vec<PathBuf>>,
+    authentication_logs: Option<Vec<PathBuf>>,
 }
 
 fn parse_paths(value: &str, line_number: usize) -> Result<Vec<PathBuf>> {
@@ -217,7 +251,7 @@ fn parse_paths(value: &str, line_number: usize) -> Result<Vec<PathBuf>> {
     if paths.is_empty() || paths.len() > 64 || paths.iter().any(|path| path.as_os_str().is_empty())
     {
         return Err(Error::configuration(format!(
-            "invalid protected path list on line {line_number}"
+            "invalid path list on line {line_number}"
         )));
     }
     Ok(paths)
@@ -285,5 +319,12 @@ mod tests {
             .validate()
             .expect_err("zero interval must be rejected");
         assert!(error.to_string().contains("health check interval"));
+    }
+
+    #[test]
+    fn legacy_configuration_without_protected_paths_uses_defaults() {
+        let text = "format = tixsec-config-v1\nformat_version = 1\nprotection_enabled = false\nhealth_check_interval_ms = 1000\nevent_queue_capacity = 10000\nevidence_retention_days = 365\n";
+        let config = Config::parse(text).expect("legacy configuration must remain loadable");
+        assert_eq!(config.protected_paths, Config::default().protected_paths);
     }
 }

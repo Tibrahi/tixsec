@@ -8,6 +8,7 @@ pub mod error;
 pub mod events;
 pub mod evidence;
 pub mod file_monitor;
+pub mod humanize;
 pub mod incident;
 pub mod lifecycle;
 pub mod network_policy;

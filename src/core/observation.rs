@@ -1,7 +1,8 @@
 use crate::core::error::{Error, Result};
 use crate::core::events::EventInput;
 use crate::core::file_monitor::FileCollector;
-use std::collections::BTreeMap;
+use crate::core::storage::write_private_atomic;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -242,6 +243,14 @@ impl CollectorSet {
     pub fn update_file_targets(&mut self, targets: &[PathBuf]) {
         self.file.update_targets(targets);
     }
+
+    pub fn update_authentication_logs(&mut self, paths: &[PathBuf]) {
+        self.authentication.update_log_paths(paths.to_vec());
+    }
+
+    pub fn set_authentication_offset_store(&mut self, path: PathBuf) {
+        self.authentication.set_offset_store(path);
+    }
 }
 
 pub struct ProcessCollector {
@@ -432,6 +441,7 @@ impl NetworkCollector {
         let mut readable_sources = 0u64;
         let mut failed_sources = 0u64;
         let mut skipped = 0u64;
+        let socket_processes = build_socket_process_map(processes);
         for (path, protocol) in [(&self.tcp_path, "tcp"), (&self.tcp6_path, "tcp6")] {
             match fs::read_to_string(path) {
                 Ok(text) => {
@@ -442,7 +452,7 @@ impl NetworkCollector {
                         }
                         match parse_network_line(line, protocol) {
                             Ok(mut observation) => {
-                                associate_network_process(&mut observation, processes);
+                                associate_network_process(&mut observation, &socket_processes);
                                 observations.push(observation);
                             }
                             Err(_) => skipped += 1,
@@ -532,13 +542,25 @@ impl NetworkCollector {
 
 fn associate_network_process(
     observation: &mut NetworkObservation,
-    processes: &[ProcessObservation],
+    socket_processes: &HashMap<u64, Vec<String>>,
 ) {
     let Some(inode) = observation.inode else {
         observation.association_quality = "socket_inode_unavailable".to_owned();
         return;
     };
-    let mut associations = Vec::new();
+    let mut associations = socket_processes.get(&inode).cloned().unwrap_or_default();
+    if associations.is_empty() {
+        observation.association_quality = "no_matching_proc_fd_socket_inode".to_owned();
+    } else {
+        associations.sort();
+        associations.dedup();
+        observation.association_quality = "proc_fd_socket_inode_direct_observation".to_owned();
+        observation.process_associations = associations;
+    }
+}
+
+fn build_socket_process_map(processes: &[ProcessObservation]) -> HashMap<u64, Vec<String>> {
+    let mut socket_processes: HashMap<u64, Vec<String>> = HashMap::new();
     for process in processes {
         let fd_directory = PathBuf::from("/proc")
             .join(process.pid.to_string())
@@ -546,6 +568,12 @@ fn associate_network_process(
         let Ok(entries) = fs::read_dir(&fd_directory) else {
             continue;
         };
+        let association = format!(
+            "pid:{}/start:{}/exe:{}",
+            process.pid,
+            process.start_time_ticks,
+            process.executable.as_deref().unwrap_or("unavailable")
+        );
         for entry in entries.flatten() {
             let Ok(link) = fs::read_link(entry.path()) else {
                 continue;
@@ -555,25 +583,16 @@ fn associate_network_process(
                 let Some(socket_inode) = socket_inode.strip_suffix(']') else {
                     continue;
                 };
-                if socket_inode.parse::<u64>().ok() == Some(inode) {
-                    associations.push(format!(
-                        "pid:{}/start:{}/exe:{}",
-                        process.pid,
-                        process.start_time_ticks,
-                        process.executable.as_deref().unwrap_or("unavailable")
-                    ));
+                if let Ok(inode) = socket_inode.parse::<u64>() {
+                    socket_processes
+                        .entry(inode)
+                        .or_default()
+                        .push(association.clone());
                 }
             }
         }
     }
-    if associations.is_empty() {
-        observation.association_quality = "no_matching_proc_fd_socket_inode".to_owned();
-    } else {
-        associations.sort();
-        associations.dedup();
-        observation.association_quality = "proc_fd_socket_inode_direct_observation".to_owned();
-        observation.process_associations = associations;
-    }
+    socket_processes
 }
 
 fn parse_network_line(line: &str, protocol: &str) -> Result<NetworkObservation> {
@@ -675,15 +694,45 @@ pub struct AuthenticationSourceProbe {
     paths: Vec<PathBuf>,
     binary_sources: Vec<(PathBuf, bool)>,
     offsets: BTreeMap<PathBuf, u64>,
+    offset_store: Option<PathBuf>,
+    offset_store_gap: Option<String>,
+    offsets_dirty: bool,
 }
 
 impl AuthenticationSourceProbe {
+    pub fn update_log_paths(&mut self, paths: Vec<PathBuf>) {
+        let changed = self.paths != paths;
+        self.paths = paths;
+        if changed {
+            let keep = self
+                .paths
+                .iter()
+                .chain(self.binary_sources.iter().map(|(path, _)| path))
+                .cloned()
+                .collect::<Vec<_>>();
+            let before = self.offsets.len();
+            self.offsets
+                .retain(|path, _| keep.iter().any(|kept| kept == path));
+            if self.offsets.len() != before {
+                self.offsets_dirty = true;
+            }
+        }
+    }
+
+    pub fn set_offset_store(&mut self, path: PathBuf) {
+        self.offset_store = Some(path);
+        self.load_offset_store();
+    }
+
     #[cfg(test)]
     pub fn new(paths: Vec<PathBuf>) -> Self {
         AuthenticationSourceProbe {
             paths,
             binary_sources: Vec::new(),
             offsets: BTreeMap::new(),
+            offset_store: None,
+            offset_store_gap: None,
+            offsets_dirty: false,
         }
     }
 
@@ -692,7 +741,93 @@ impl AuthenticationSourceProbe {
             paths,
             binary_sources,
             offsets: BTreeMap::new(),
+            offset_store: None,
+            offset_store_gap: None,
+            offsets_dirty: false,
         }
+    }
+
+    fn load_offset_store(&mut self) {
+        self.offset_store_gap = None;
+        let Some(store_path) = self.offset_store.clone() else {
+            return;
+        };
+        let text = match fs::read_to_string(&store_path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => {
+                self.offset_store_gap = Some(format!(
+                    "failed to read authentication offsets from {}: {error}",
+                    store_path.display()
+                ));
+                self.offsets_dirty = true;
+                return;
+            }
+        };
+        let mut lines = text.lines();
+        if lines.next() != Some("format = tixsec-auth-offsets-v1") {
+            self.offset_store_gap = Some(format!(
+                "authentication offsets at {} have an unsupported format; re-reading sources",
+                store_path.display()
+            ));
+            self.offsets_dirty = true;
+            return;
+        }
+        let mut loaded = BTreeMap::new();
+        for line in lines {
+            if line.is_empty() {
+                continue;
+            }
+            let Some((offset_text, source_text)) = line.split_once('\t') else {
+                self.offset_store_gap = Some(format!(
+                    "authentication offsets at {} are malformed; re-reading sources",
+                    store_path.display()
+                ));
+                self.offsets_dirty = true;
+                return;
+            };
+            let Ok(offset) = offset_text.parse::<u64>() else {
+                self.offset_store_gap = Some(format!(
+                    "authentication offsets at {} are malformed; re-reading sources",
+                    store_path.display()
+                ));
+                self.offsets_dirty = true;
+                return;
+            };
+            loaded.insert(PathBuf::from(source_text), offset);
+        }
+        let tracked = self
+            .paths
+            .iter()
+            .chain(self.binary_sources.iter().map(|(path, _)| path))
+            .cloned()
+            .collect::<Vec<_>>();
+        loaded.retain(|path, _| tracked.iter().any(|kept| kept == path));
+        self.offsets = loaded;
+        self.offsets_dirty = false;
+    }
+
+    fn persist_offsets(&mut self) -> Result<()> {
+        let Some(store_path) = self.offset_store.clone() else {
+            return Ok(());
+        };
+        if !self.offsets_dirty {
+            return Ok(());
+        }
+        let mut contents = String::from("format = tixsec-auth-offsets-v1\n");
+        for (source, offset) in &self.offsets {
+            let source_text = source.to_string_lossy();
+            if source_text.contains('\n')
+                || source_text.contains('\r')
+                || source_text.contains('\t')
+            {
+                continue;
+            }
+            contents.push_str(&format!("{offset}\t{source_text}\n"));
+        }
+        write_private_atomic(&store_path, &contents)?;
+        self.offsets_dirty = false;
+        Ok(())
     }
 
     fn collect(&mut self) -> (Vec<AuthenticationObservation>, CollectorStatus) {
@@ -703,6 +838,9 @@ impl AuthenticationSourceProbe {
             "authentication parser currently supports OpenSSH sshd password/publickey/invalid-user lines; other authentication services are not parsed yet"
                 .to_owned(),
         ];
+        if let Some(gap) = self.offset_store_gap.clone() {
+            gaps.push(gap);
+        }
         for path in &self.paths {
             let mut file = match fs::File::open(path) {
                 Ok(file) => file,
@@ -772,17 +910,37 @@ impl AuthenticationSourceProbe {
             };
             let complete = &bytes[..=last_newline];
             let mut unparsed_sshd = 0u64;
+            let mut source_observations = Vec::new();
             for raw in complete.split(|byte| *byte == b'\n') {
                 if raw.is_empty() {
                     continue;
                 }
                 let line = String::from_utf8_lossy(raw);
-                if line.contains("sshd") {
+                if line.contains("sshd") || is_direct_sshd_authentication_line(&line) {
                     match parse_authentication_line(&line, now) {
-                        Some(observation) => observations.push(observation),
+                        Some(observation) => source_observations.push(observation),
                         None => unparsed_sshd += 1,
                     }
                 }
+            }
+            let failed_password_keys = source_observations
+                .iter()
+                .filter(|observation| {
+                    observation.result == "invalid_user"
+                        && observation.method.as_deref() == Some("password")
+                })
+                .map(authentication_attempt_key)
+                .collect::<HashSet<_>>();
+            for observation in source_observations {
+                if observation.result == "invalid_user"
+                    && observation.method.is_none()
+                    && failed_password_keys.contains(&authentication_attempt_key(&observation))
+                {
+                    // OpenSSH commonly logs both "Invalid user" and
+                    // "Failed password for invalid user" for one attempt.
+                    continue;
+                }
+                observations.push(observation);
             }
             if unparsed_sshd > 0 {
                 gaps.push(format!(
@@ -791,7 +949,9 @@ impl AuthenticationSourceProbe {
                 ));
             }
             offset += complete.len() as u64;
-            self.offsets.insert(path.clone(), offset);
+            if self.offsets.insert(path.clone(), offset) != Some(offset) {
+                self.offsets_dirty = true;
+            }
         }
 
         for (path, failed_source) in &self.binary_sources {
@@ -851,10 +1011,26 @@ impl AuthenticationSourceProbe {
                 }
             }
             offset += complete_length as u64;
-            self.offsets.insert(path.clone(), offset);
+            if self.offsets.insert(path.clone(), offset) != Some(offset) {
+                self.offsets_dirty = true;
+            }
+        }
+
+        if let Err(error) = self.persist_offsets() {
+            let gap = format!("failed to persist authentication offsets: {error}");
+            gaps.push(gap.clone());
+            self.offset_store_gap = Some(gap);
+        } else {
+            self.offset_store_gap = None;
         }
 
         if readable_sources == 0 {
+            let mut gap = "authentication log source is unavailable; login activity is not visible"
+                .to_owned();
+            if let Some(store_gap) = &self.offset_store_gap {
+                gap.push_str("; ");
+                gap.push_str(store_gap);
+            }
             return (
                 observations,
                 CollectorStatus {
@@ -870,10 +1046,7 @@ impl AuthenticationSourceProbe {
                     observations: 0,
                     last_success_unix: None,
                     detail: "no readable authentication log source was found".to_owned(),
-                    monitoring_gap: Some(
-                        "authentication log source is unavailable; login activity is not visible"
-                            .to_owned(),
-                    ),
+                    monitoring_gap: Some(gap),
                 },
             );
         }
@@ -908,21 +1081,30 @@ impl AuthenticationSourceProbe {
 }
 
 fn parse_authentication_line(line: &str, collected_unix: u64) -> Option<AuthenticationObservation> {
-    let (timestamp_label, remainder) = split_syslog_prefix(line)?;
-    let (_, after_host) = remainder.split_once(' ')?;
-    let (process_field, message) = after_host.split_once(": ")?;
-    let service = process_field
-        .split_once('[')
-        .map(|(name, _)| name)
-        .unwrap_or(process_field)
-        .to_owned();
+    let (timestamp_label, service, pid, message) =
+        if let Some((timestamp, remainder)) = split_syslog_prefix(line) {
+            let (_, after_host) = remainder.split_once(' ')?;
+            let (process_field, message) = after_host.split_once(": ")?;
+            let service = process_field
+                .split_once('[')
+                .map(|(name, _)| name)
+                .unwrap_or(process_field)
+                .to_owned();
+            let pid = process_field
+                .split_once('[')
+                .and_then(|(_, rest)| rest.strip_suffix(']'))
+                .and_then(|value| value.parse::<u32>().ok());
+            (timestamp.to_owned(), service, pid, message)
+        } else {
+            let message = line.trim();
+            if !is_direct_sshd_authentication_line(message) {
+                return None;
+            }
+            ("unavailable".to_owned(), "sshd".to_owned(), None, message)
+        };
     if service != "sshd" {
         return None;
     }
-    let pid = process_field
-        .split_once('[')
-        .and_then(|(_, rest)| rest.strip_suffix(']'))
-        .and_then(|value| value.parse::<u32>().ok());
     let (result, method, rest) =
         if let Some(rest) = message.strip_prefix("Failed password for invalid user ") {
             ("invalid_user", Some("password".to_owned()), rest)
@@ -957,11 +1139,28 @@ fn parse_authentication_line(line: &str, collected_unix: u64) -> Option<Authenti
         source_port,
         result: result.to_owned(),
         method,
-        timestamp_label: timestamp_label.to_owned(),
+        timestamp_label,
         observed_unix: collected_unix,
         raw: line.to_owned(),
         collected_unix,
     })
+}
+
+fn is_direct_sshd_authentication_line(line: &str) -> bool {
+    let message = line.trim();
+    message.starts_with("Failed password for ")
+        || message.starts_with("Accepted password for ")
+        || message.starts_with("Accepted publickey for ")
+}
+
+fn authentication_attempt_key(
+    observation: &AuthenticationObservation,
+) -> (String, String, Option<u16>) {
+    (
+        observation.account.clone(),
+        observation.source_address.clone().unwrap_or_default(),
+        observation.source_port,
+    )
 }
 
 fn parse_utmp_record(
@@ -1156,6 +1355,71 @@ mod tests {
     }
 
     #[test]
+    fn sshd_direct_log_format_without_syslog_prefix_is_parsed() {
+        let line = "Failed password for invalid user demo_target from 127.0.0.1 port 51366 ssh2";
+        let observation = parse_authentication_line(line, 500).unwrap();
+        assert_eq!(observation.account, "demo_target");
+        assert_eq!(observation.result, "invalid_user");
+        assert_eq!(observation.source_address.as_deref(), Some("127.0.0.1"));
+        assert_eq!(observation.timestamp_label, "unavailable");
+    }
+
+    #[test]
+    fn direct_sshd_log_collector_parses_supported_lines_and_ignores_noise() {
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-direct-auth-tail-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("auth-demo.log");
+        fs::write(
+            &path,
+            "Server listening on 127.0.0.1 port 2222.\nConnection from 127.0.0.1 port 51366 on 127.0.0.1 port 2222 rdomain \"\"\nFailed password for invalid user demo_target from 127.0.0.1 port 51366 ssh2\n",
+        )
+        .unwrap();
+        let mut collector = AuthenticationSourceProbe::new(vec![path]);
+        let (observations, status) = collector.collect();
+        assert_eq!(observations.len(), 1);
+        assert_eq!(observations[0].account, "demo_target");
+        assert_eq!(observations[0].result, "invalid_user");
+        assert_eq!(observations[0].source_port, Some(51366));
+        assert_eq!(status.state, CollectorState::Operational);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn invalid_user_line_is_not_double_counted_with_failed_password_line() {
+        let root =
+            std::env::temp_dir().join(format!("tixsec-auth-dedupe-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("auth.log");
+        fs::write(
+            &path,
+            "Dec 17 09:05:01 host sshd[1]: Invalid user alice from 192.0.2.10 port 22\nDec 17 09:05:01 host sshd[1]: Failed password for invalid user alice from 192.0.2.10 port 22 ssh2\n",
+        )
+        .unwrap();
+        let mut collector = AuthenticationSourceProbe::new(vec![path.clone()]);
+        let (observations, _) = collector.collect();
+        assert_eq!(observations.len(), 1);
+        assert_eq!(observations[0].account, "alice");
+        assert_eq!(observations[0].method.as_deref(), Some("password"));
+
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"Dec 17 09:05:02 host sshd[1]: Invalid user bob from 192.0.2.11 port 23\n")
+            .unwrap();
+        let (next, _) = collector.collect();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].account, "bob");
+        assert!(next[0].method.is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn authentication_tailer_reads_only_new_complete_lines() {
         let root =
             std::env::temp_dir().join(format!("tixsec-auth-tail-test-{}", std::process::id()));
@@ -1189,6 +1453,43 @@ mod tests {
         assert_eq!(third.len(), 1);
         assert_eq!(third[0].account, "bob");
         assert_eq!(third[0].result, "invalid_user");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn authentication_offsets_persist_across_probe_restarts() {
+        let root =
+            std::env::temp_dir().join(format!("tixsec-auth-offset-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("auth.log");
+        let store = root.join("authentication.offsets");
+        fs::write(
+            &path,
+            "Failed password for invalid user alice from 192.0.2.10 port 22 ssh2\n",
+        )
+        .unwrap();
+        let mut first = AuthenticationSourceProbe::new(vec![path.clone()]);
+        first.set_offset_store(store.clone());
+        let (first_events, _) = first.collect();
+        assert_eq!(first_events.len(), 1);
+        drop(first);
+
+        let mut second = AuthenticationSourceProbe::new(vec![path.clone()]);
+        second.set_offset_store(store.clone());
+        let (replayed, status) = second.collect();
+        assert!(replayed.is_empty(), "persisted offsets must prevent replay");
+        assert_eq!(status.state, CollectorState::Operational);
+
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"Failed password for invalid user bob from 192.0.2.11 port 23 ssh2\n")
+            .unwrap();
+        let (third_events, _) = second.collect();
+        assert_eq!(third_events.len(), 1);
+        assert_eq!(third_events[0].account, "bob");
         let _ = fs::remove_dir_all(root);
     }
 

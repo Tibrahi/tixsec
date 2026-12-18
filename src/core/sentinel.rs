@@ -24,8 +24,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const PID_FORMAT: &str = "tixsec-sentinel-pid-v1";
 const HEALTH_FORMAT: &str = "tixsec-health-v1";
 const FAILURE_FORMAT: &str = "tixsec-sentinel-failure-v1";
-const START_TIMEOUT: Duration = Duration::from_secs(5);
-const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const START_TIMEOUT: Duration = Duration::from_secs(30);
+const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+const RECENT_EVENT_WINDOW_BYTES: u64 = 2_000_000;
+const CORRELATION_WINDOW_SECONDS: u64 = 660;
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 
@@ -221,6 +223,8 @@ pub struct SentinelEngine {
     detection_rules: Option<RuleSet>,
     known_findings: HashSet<String>,
     known_correlations: HashSet<String>,
+    chain_last_event_sequence: u64,
+    chain_last_hash: String,
 }
 
 impl SentinelEngine {
@@ -254,7 +258,23 @@ impl SentinelEngine {
             detection_rules: None,
             known_findings: HashSet::new(),
             known_correlations: HashSet::new(),
+            chain_last_event_sequence: 0,
+            chain_last_hash: String::new(),
         };
+        if let Err(error) = Config::initialize(&engine.paths.config) {
+            return engine.fail(format!("configuration initialization failed: {error}"));
+        }
+        if let Err(error) = NetworkPolicy::initialize(&engine.paths.network_policy) {
+            return engine.fail(format!("network policy initialization failed: {error}"));
+        }
+        if let Err(error) = RuleSet::initialize(&engine.paths.rules) {
+            return engine.fail(format!("detection rules initialization failed: {error}"));
+        }
+        if let Err(error) = crate::core::enforcement::EnforcementPolicy::initialize(
+            &engine.paths.root.join("config/enforcement.conf"),
+        ) {
+            return engine.fail(format!("enforcement policy initialization failed: {error}"));
+        }
         engine.write_pid_record()?;
         engine.write_health()?;
 
@@ -297,6 +317,12 @@ impl SentinelEngine {
         engine
             .observation_engine
             .update_file_targets(&config.protected_paths);
+        engine
+            .observation_engine
+            .update_authentication_logs(&config.authentication_logs);
+        engine.observation_engine.set_authentication_offset_store(
+            engine.paths.root.join("runtime/authentication.offsets"),
+        );
         let initial_observations = engine.observation_engine.collect(unix_now()?);
         engine.monitoring_gaps = initial_observations.monitoring_gaps();
         engine.apply_process_event_source_gap();
@@ -343,6 +369,12 @@ impl SentinelEngine {
             engine.write_health()?;
         }
 
+        if let Err(error) = engine.sync_evidence_chain_incremental() {
+            return engine.fail(format!(
+                "final evidence chain synchronization failed: {error}"
+            ));
+        }
+
         engine.state = "STOPPED";
         engine.reason = "controlled shutdown completed".to_owned();
         engine.write_health()?;
@@ -364,6 +396,8 @@ impl SentinelEngine {
         self.detection_rules = Some(RuleSet::load(&self.paths.rules)?);
         self.observation_engine
             .update_file_targets(&config.protected_paths);
+        self.observation_engine
+            .update_authentication_logs(&config.authentication_logs);
         let observations = self.observation_engine.collect(unix_now()?);
         self.monitoring_gaps = observations.monitoring_gaps();
         self.apply_process_event_source_gap();
@@ -371,7 +405,7 @@ impl SentinelEngine {
         self.run_detection()?;
         self.run_correlation()?;
         self.run_incidents()?;
-        self.sync_evidence_chain()?;
+        self.sync_evidence_chain_incremental()?;
         self.collectors = observations.collectors;
         if self.state != "DEGRADED" {
             return Err(Error::lifecycle(
@@ -416,12 +450,48 @@ impl SentinelEngine {
         };
         let chain = EvidenceChain::new(self.paths.evidence_chain.clone());
         chain.sync(&records)?;
+        let (count, hash) = chain.tail_state()?;
+        self.chain_last_event_sequence = count;
+        self.chain_last_hash = hash;
+        Ok(())
+    }
+
+    fn sync_evidence_chain_incremental(&mut self) -> Result<()> {
+        let Some(store) = self.event_store.as_ref() else {
+            return Ok(());
+        };
+        let chain = EvidenceChain::new(self.paths.evidence_chain.clone());
+        let (tail_count, tail_hash) = chain.tail_state()?;
+        if tail_count != self.chain_last_event_sequence || tail_hash != self.chain_last_hash {
+            return self.sync_evidence_chain();
+        }
+        let records = store.read_recent(RECENT_EVENT_WINDOW_BYTES)?;
+        let new_records = records
+            .into_iter()
+            .filter(|record| record.sequence > self.chain_last_event_sequence)
+            .collect::<Vec<_>>();
+        if new_records.is_empty() {
+            return Ok(());
+        }
+        if new_records.first().map(|record| record.sequence)
+            != Some(self.chain_last_event_sequence + 1)
+        {
+            return self.sync_evidence_chain();
+        }
+        let first_chain_sequence = self.chain_last_event_sequence + 1;
+        let (appended, new_hash) = chain.append_records(
+            &new_records,
+            first_chain_sequence,
+            self.chain_last_hash.clone(),
+        )?;
+        self.chain_last_event_sequence += appended;
+        self.chain_last_hash = new_hash;
         Ok(())
     }
 
     fn run_incidents(&mut self) -> Result<()> {
         let records = match self.event_store.as_ref() {
-            Some(store) => store.read_all()?,
+            Some(store) => store.read_recent(RECENT_EVENT_WINDOW_BYTES)?,
             None => return Ok(()),
         };
         let store = IncidentStore::new(&self.paths.root);
@@ -436,10 +506,15 @@ impl SentinelEngine {
 
     fn run_correlation(&mut self) -> Result<()> {
         let records = match self.event_store.as_ref() {
-            Some(store) => store.read_all()?,
+            Some(store) => store.read_recent(RECENT_EVENT_WINDOW_BYTES)?,
             None => return Ok(()),
         };
-        let report = CorrelationEngine::correlate(&records);
+        let cutoff = unix_now()?.saturating_sub(CORRELATION_WINDOW_SECONDS);
+        let recent = records
+            .into_iter()
+            .filter(|record| record.collected_unix >= cutoff)
+            .collect::<Vec<_>>();
+        let report = CorrelationEngine::correlate(&recent);
         for finding in report.findings {
             if self.known_correlations.contains(&finding.correlation_key) {
                 continue;
@@ -453,11 +528,24 @@ impl SentinelEngine {
 
     fn run_detection(&mut self) -> Result<()> {
         let records = match self.event_store.as_ref() {
-            Some(store) => store.read_all()?,
+            Some(store) => store.read_recent(RECENT_EVENT_WINDOW_BYTES)?,
             None => return Ok(()),
         };
         let findings = match self.detection_rules.as_ref() {
-            Some(rules) => rules.evaluate(&records),
+            Some(rules) => {
+                let max_window = rules
+                    .rules
+                    .iter()
+                    .map(|rule| rule.window_seconds)
+                    .max()
+                    .unwrap_or(0);
+                let cutoff = unix_now()?.saturating_sub(max_window.saturating_add(60));
+                let recent = records
+                    .into_iter()
+                    .filter(|record| record.collected_unix >= cutoff)
+                    .collect::<Vec<_>>();
+                rules.evaluate(&recent)
+            }
             None => return Err(Error::lifecycle("detection rules are not loaded")),
         };
         for finding in findings {
@@ -707,11 +795,15 @@ impl SentinelSupervisor {
             }
             sleep(Duration::from_millis(25));
         }
+        let detail = read_health(paths)
+            .ok()
+            .flatten()
+            .map(|snapshot| snapshot.reason)
+            .filter(|reason| !reason.is_empty())
+            .or_else(|| Self::observe(paths).ok().map(|status| status.reason))
+            .unwrap_or_else(|| "runtime status unavailable".to_owned());
         let _ = child.kill();
         let _ = child.wait();
-        let detail = Self::observe(paths)
-            .map(|status| status.reason)
-            .unwrap_or_else(|_| "runtime status unavailable".to_owned());
         remove_stale_pid(paths)?;
         Err(Error::lifecycle(format!(
             "SENTINEL did not reach a verified degraded operational state: {detail}"
@@ -1191,7 +1283,10 @@ fn read_process_start_time(pid: u32) -> Result<u64> {
 
 fn read_process_executable(pid: u32) -> Result<String> {
     fs::read_link(format!("/proc/{pid}/exe"))
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| {
+            let text = path.to_string_lossy();
+            text.strip_suffix(" (deleted)").unwrap_or(&text).to_owned()
+        })
         .map_err(|error| Error::io("failed to read process executable identity", error))
 }
 
@@ -1286,6 +1381,15 @@ mod tests {
         let error = ProcessIdentity::parse("format = tixsec-sentinel-pid-v1\npid = 123\n")
             .expect_err("missing identity fields must be rejected");
         assert!(error.to_string().contains("start time"));
+    }
+
+    #[test]
+    fn executable_path_ignores_replaced_binary_deleted_suffix() {
+        let path = "/usr/local/bin/tixsec (deleted)";
+        assert_eq!(
+            path.strip_suffix(" (deleted)").unwrap_or(path),
+            "/usr/local/bin/tixsec"
+        );
     }
 
     #[test]

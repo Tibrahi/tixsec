@@ -3,7 +3,7 @@ use crate::core::sha256::sha256_hex;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -194,6 +194,18 @@ impl EventStore {
         Ok(record)
     }
 
+    /// Opens a lightweight query handle without re-verifying the whole log.
+    /// Use only for display and polling; evidence verification uses
+    /// `open_read_only` or `verify_read_only`.
+    pub fn open_query(path: &Path) -> Self {
+        EventStore {
+            path: path.to_path_buf(),
+            last_sequence: 0,
+            record_count: 0,
+            seen_event_ids: HashSet::new(),
+        }
+    }
+
     pub fn open_read_only(path: &Path) -> Result<Self> {
         let status = Self::verify_read_only(path)?;
         if !status.valid {
@@ -322,23 +334,105 @@ impl EventStore {
     }
 
     pub fn tail(&self, limit: usize) -> Result<Vec<EventRecord>> {
+        self.tail_matching(limit, u64::MAX, |_| true)
+    }
+
+    pub fn tail_matching<F>(
+        &self,
+        limit: usize,
+        max_bytes: u64,
+        predicate: F,
+    ) -> Result<Vec<EventRecord>>
+    where
+        F: Fn(&EventRecord) -> bool,
+    {
+        if !self.path.exists() || limit == 0 || max_bytes == 0 {
+            return Ok(Vec::new());
+        }
+        let mut file = File::open(&self.path)
+            .map_err(|error| Error::io("failed to open event store", error))?;
+        let length = file
+            .metadata()
+            .map(|metadata| metadata.len())
+            .map_err(|error| Error::io("failed to inspect event store", error))?;
+        if length == 0 {
+            return Ok(Vec::new());
+        }
+        let ceiling = max_bytes.min(length);
+        let mut position = length;
+        let mut scanned = 0u64;
+        let mut carry: Vec<u8> = Vec::new();
+        let mut matching: Vec<EventRecord> = Vec::new();
+        const CHUNK: u64 = 65_536;
+        while position > 0 && scanned < ceiling && matching.len() < limit {
+            let remaining = ceiling - scanned;
+            let size = CHUNK.min(position).min(remaining);
+            let start = position - size;
+            file.seek(SeekFrom::Start(start))
+                .map_err(|error| Error::io("failed to seek event store tail", error))?;
+            let mut chunk = vec![0u8; size as usize];
+            file.read_exact(&mut chunk)
+                .map_err(|error| Error::io("failed to read event store tail", error))?;
+            scanned += size;
+            chunk.extend_from_slice(&carry);
+            carry.clear();
+            let mut lines = chunk.split(|byte| *byte == b'\n').collect::<Vec<_>>();
+            let first = lines.first().copied().unwrap_or(&[]);
+            if start > 0 {
+                carry = first.to_vec();
+                lines.remove(0);
+            }
+            let mut stopped = false;
+            for line in lines.into_iter().rev() {
+                if line.is_empty() {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(line);
+                let record = parse_event_line(&text)?;
+                if predicate(&record) {
+                    matching.push(record);
+                    if matching.len() >= limit {
+                        stopped = true;
+                        break;
+                    }
+                }
+            }
+            if stopped {
+                break;
+            }
+            position = start;
+        }
+        matching.reverse();
+        Ok(matching)
+    }
+
+    pub fn read_recent(&self, max_bytes: u64) -> Result<Vec<EventRecord>> {
         if !self.path.exists() {
             return Ok(Vec::new());
         }
-        let file = File::open(&self.path)
+        let mut file = File::open(&self.path)
             .map_err(|error| Error::io("failed to open event store", error))?;
-        let reader = BufReader::new(file);
+        let length = file
+            .metadata()
+            .map(|metadata| metadata.len())
+            .map_err(|error| Error::io("failed to inspect event store", error))?;
+        let start = length.saturating_sub(max_bytes);
+        file.seek(SeekFrom::Start(start))
+            .map_err(|error| Error::io("failed to seek event store tail", error))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|error| Error::io("failed to read event store tail", error))?;
+        let text = String::from_utf8_lossy(&bytes);
+        let mut lines = text.lines();
+        if start > 0 {
+            lines.next();
+        }
         let mut records = Vec::new();
-        for line in reader.lines() {
-            let line = line.map_err(|error| Error::io("failed to read event store", error))?;
+        for line in lines {
             if line.trim().is_empty() {
                 continue;
             }
-            let record = parse_event_line(&line)?;
-            records.push(record);
-            if records.len() > limit {
-                records.remove(0);
-            }
+            records.push(parse_event_line(line)?);
         }
         Ok(records)
     }
@@ -541,6 +635,36 @@ mod tests {
         let status = reopened.status();
         assert_eq!(status.record_count, 2);
         assert_eq!(status.last_sequence, Some(2));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn tail_matching_scans_backwards_across_chunks() {
+        let path = test_path("tail-matching");
+        let _ = fs::remove_file(&path);
+        let mut store = EventStore::open(&path).expect("event store must open");
+        for index in 0..400u64 {
+            let category = if index % 40 == 0 {
+                "special"
+            } else {
+                "routine"
+            };
+            store
+                .append(input(category, &format!("record {index} padding padding padding padding padding padding padding padding padding padding padding padding")))
+                .unwrap();
+        }
+        let matched = store
+            .tail_matching(3, 10_000_000, |record| record.category == "special")
+            .expect("tail matching must scan backwards");
+        let sequences = matched
+            .iter()
+            .map(|record| record.sequence)
+            .collect::<Vec<_>>();
+        assert_eq!(sequences, vec![281, 321, 361]);
+        let recent = store
+            .tail_matching(10, 2_048, |record| record.category == "special")
+            .expect("bounded tail matching must work");
+        assert!(recent.is_empty());
         let _ = fs::remove_file(path);
     }
 

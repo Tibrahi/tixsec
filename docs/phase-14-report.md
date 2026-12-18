@@ -57,3 +57,7 @@ The native dashboard was launched against an isolated Xvfb display and captured 
 ## Acceptance
 
 **Phase 14 accepted for a native read-only X11 dashboard displaying real TIXSEC data.**
+
+## Update
+
+The native dashboard was later upgraded to use an embedded Roboto bitmap atlas generated from Google Fonts, the original animated TIXSEC GIF logo, dark/light themes, and Overview, Activity, Profile, and Settings pages. Profile data is fetched from the live device rather than from sample values.

@@ -3,8 +3,13 @@ use crate::core::config::Config;
 use crate::core::detection::RuleSet;
 use crate::core::enforcement::{EnforcementManager, EnforcementPolicy};
 use crate::core::error::{Error, Result};
-use crate::core::events::{render_event_summary, EventStore};
-use crate::core::evidence::{EvidenceChain, EvidenceExporter};
+use crate::core::events::{render_event_summary, EventRecord, EventStore};
+use crate::core::evidence::{verify_store_and_chain, EvidenceExporter};
+use crate::core::humanize::{
+    actor_label, category_label, collector_label, confidence_label, event_description, event_title,
+    gap_label, is_activity_feed_event, operation_label, process_label, resource_label,
+    result_label, rule_label, rule_reason, source_label,
+};
 use crate::core::incident::{
     reconstruct_incident, render_incident_report, IncidentStatus, IncidentStore,
 };
@@ -17,6 +22,9 @@ use crate::core::service::ServiceManager;
 use crate::core::storage::current_effective_uid;
 use crate::core::subsystem::SubsystemState;
 use std::io::Write;
+use std::path::Path;
+
+mod local_tests;
 
 const USAGE: &str = "TIXSEC — simple commands
 
@@ -59,6 +67,12 @@ System startup:
   sudo tixsec upgrade       Safely upgrade the native service binary
   sudo tixsec disable       Remove native systemd service
   tixsec package [file.tar] Create a native release archive
+
+Local tests:
+  tixsec test               Choose a local test
+  tixsec test system        Check that TIXSEC is installed and working
+  tixsec test login         Test device sign-in detection without signing out
+  tixsec test file          Test protected file create/read/update/delete detection
 
 Advanced commands:
   tixsec details            Full technical status
@@ -128,6 +142,50 @@ pub fn run(arguments: &[String]) -> Result<u8> {
         }
         "activity" if arguments.len() == 1 => {
             print_activity(20)?;
+            0
+        }
+        "activity" if arguments.len() == 2 => {
+            let count = arguments[1].parse::<usize>().map_err(|_| {
+                Error::invalid_argument("activity count must be a positive integer")
+            })?;
+            if count == 0 || count > 1000 {
+                return Err(Error::invalid_argument(
+                    "activity count must be between 1 and 1000",
+                ));
+            }
+            print_activity(count)?;
+            0
+        }
+        "history" if arguments.len() == 1 => {
+            print_history(20)?;
+            0
+        }
+        "history" if arguments.len() == 2 => {
+            let count = arguments[1]
+                .parse::<usize>()
+                .map_err(|_| Error::invalid_argument("history count must be a positive integer"))?;
+            if count == 0 || count > 1000 {
+                return Err(Error::invalid_argument(
+                    "history count must be between 1 and 1000",
+                ));
+            }
+            print_history(count)?;
+            0
+        }
+        "test" if arguments.len() == 1 => {
+            local_tests::run_test_menu()?;
+            0
+        }
+        "test" if arguments.len() == 2 && arguments[1] == "system" => {
+            local_tests::run_system_test()?;
+            0
+        }
+        "test" if arguments.len() == 2 && arguments[1] == "login" => {
+            local_tests::run_login_test()?;
+            0
+        }
+        "test" if arguments.len() == 2 && arguments[1] == "file" => {
+            local_tests::run_file_test()?;
             0
         }
         "alerts" if arguments.len() == 1 => {
@@ -580,8 +638,9 @@ fn ensure_installed(application: &mut Application) -> Result<()> {
 
 fn setup_local_tixsec() -> Result<()> {
     let mut application = Application::new()?;
-    let status = application.status()?;
-    if !status.installed {
+    let was_installed = application.paths().installed();
+    application.ensure_required_files()?;
+    if !was_installed {
         application.initialize()?;
         application.controlled_shutdown()?;
         println!("TIXSEC local state initialized.");
@@ -601,6 +660,7 @@ fn setup_local_tixsec() -> Result<()> {
 
 fn start_sentinel() -> Result<()> {
     let mut application = Application::new()?;
+    application.ensure_required_files()?;
     ensure_installed(&mut application)?;
     let identity = SentinelSupervisor::start(application.paths())?;
     println!("TIXSEC started.");
@@ -664,48 +724,79 @@ fn uninstall_local_tixsec() -> Result<()> {
 fn print_dashboard() -> Result<()> {
     let mut application = Application::new()?;
     let status = application.status()?;
-    let event_count = EventStore::open(&application.paths().events)
-        .ok()
-        .and_then(|store| store.read_all().ok())
-        .map(|records| records.len())
+    let profile = MachineProfile::load(&application.paths().profile).ok();
+    let incident_count = IncidentStore::new(&application.paths().root)
+        .list()
+        .map(|incidents| incidents.len())
         .unwrap_or(0);
-    println!("==============================");
-    println!(" TIXSEC");
-    println!("==============================");
+    let event_count = status.sentinel.event_record_count.unwrap_or(0);
+    let administrator = application.administrator_profile().ok();
+    let account = administrator
+        .as_ref()
+        .and_then(|profile| profile.account_name.clone())
+        .unwrap_or_else(|| "Local user".to_owned());
+    let role = if administrator
+        .as_ref()
+        .map(|profile| profile.privileged)
+        .unwrap_or(false)
+    {
+        "Administrator"
+    } else {
+        "Standard user"
+    };
+    println!("TIXSEC");
+    if let Some(profile) = profile.as_ref() {
+        println!("{}  |  {}  |  {}", profile.hostname, account, role);
+        println!(
+            "System: {}  |  {}",
+            profile.operating_system_version, profile.kernel_version
+        );
+    } else {
+        println!("{account}  |  {role}");
+    }
+    println!("------------------------------------------------------------");
     println!(
-        "Engine: {}",
+        "Engine: {:<8} Protection: {}",
         if status.sentinel.running {
             "RUNNING"
         } else {
             "STOPPED"
-        }
+        },
+        status.state.label()
     );
-    println!("Protection: {}", status.state.label());
-    println!("Events recorded: {event_count}");
-    if !status.installed {
-        println!("Setup required: tixsec setup");
-    } else if !status.sentinel.running {
-        println!("Start command: tixsec start");
-    } else {
-        println!("View activity: tixsec activity");
-        println!("Health check:  tixsec check");
-        println!("Stop command:  tixsec stop");
+    println!("Events: {event_count:<8} Incidents: {incident_count}");
+    if !status.sentinel.reason.is_empty() {
+        println!("Reason: {}", status.sentinel.reason);
     }
-    println!("------------------------------");
-    if !status.issues.is_empty() {
-        println!("Issues:");
-        for issue in &status.issues {
-            println!("  - {issue}");
+    println!("------------------------------------------------------------");
+    if !status.sentinel.collectors.is_empty() {
+        println!("Collectors:");
+        for collector in &status.sentinel.collectors {
+            println!(
+                "  {:<24} {:<16} {} records",
+                collector_label(&collector.id),
+                result_label(collector.state.label()),
+                collector.observations
+            );
         }
+    } else if status.installed {
+        println!("Collectors: unavailable (engine is not running)");
     }
     if !status.sentinel.monitoring_gaps.is_empty() {
+        println!("------------------------------------------------------------");
         println!("Monitoring limits:");
         for gap in status.sentinel.monitoring_gaps.iter().take(4) {
-            println!("  - {gap}");
+            println!("  - {}", gap_label(gap));
         }
     }
-    println!("Graphical dashboard: run 'tixsec gui'");
-    println!("==============================");
+    println!("------------------------------------------------------------");
+    if !status.installed {
+        println!("Next: tixsec setup");
+    } else if !status.sentinel.running {
+        println!("Next: tixsec start");
+    } else {
+        println!("Next: tixsec gui  |  tixsec activity  |  tixsec alerts  |  tixsec check");
+    }
     Ok(())
 }
 
@@ -746,7 +837,10 @@ fn print_enforcement_history() -> Result<()> {
     for record in enforcement {
         println!(
             "  #{} | {} | {} | {}",
-            record.sequence, record.operation, record.result, record.process
+            record.sequence,
+            operation_label(&record.operation),
+            result_label(&record.result),
+            process_label(&record.process)
         );
         println!("    {}", record.original);
     }
@@ -762,10 +856,10 @@ fn print_evidence_verification(require_valid: bool) -> Result<()> {
             event_status.issues.join("; ")
         )));
     }
-    let store = EventStore::open_read_only(&application.paths().events)?;
-    let records = store.read_all()?;
-    let chain = EvidenceChain::new(application.paths().evidence_chain.clone());
-    let report = chain.verify(&records)?;
+    let report = verify_store_and_chain(
+        &application.paths().events,
+        &application.paths().evidence_chain,
+    )?;
     println!("Evidence chain: {}", report.chain_path.display());
     println!("Chain records: {}", report.chain_records);
     println!("Event records: {}", report.event_records);
@@ -832,16 +926,19 @@ fn print_incidents() -> Result<()> {
         println!("No incidents recorded.");
         return Ok(());
     }
-    println!("TIXSEC incidents:");
+    println!("Security incidents:");
     for incident in incidents {
         println!(
             "  {} | {} | {} | {}",
             incident.incident_id,
-            incident.status.label(),
-            incident.severity,
-            incident.rule_id
+            result_label(incident.status.label()),
+            result_label(&incident.severity),
+            rule_label(&incident.rule_id)
         );
-        println!("    {}", incident.summary);
+        println!(
+            "    {}",
+            rule_reason(&incident.rule_id).unwrap_or(&incident.summary)
+        );
     }
     Ok(())
 }
@@ -986,9 +1083,7 @@ fn run_diagnostics() -> Result<()> {
         "corrupt or missing",
         &mut failures,
     );
-    let chain_ok = EventStore::open_read_only(&paths.events)
-        .and_then(|store| store.read_all())
-        .and_then(|records| EvidenceChain::new(paths.evidence_chain.clone()).verify(&records))
+    let chain_ok = verify_store_and_chain(&paths.events, &paths.evidence_chain)
         .map(|report| report.valid())
         .unwrap_or(false);
     report_check(
@@ -1109,40 +1204,120 @@ fn print_correlations(count: usize) -> Result<()> {
 
 fn print_alerts(count: usize) -> Result<()> {
     let application = Application::new()?;
-    let store = EventStore::open(&application.paths().events)?;
-    let records = store.read_all()?;
-    let detections = records
+    let store = EventStore::open_query(&application.paths().events);
+    let mut records = store.read_recent(2_000_000)?;
+    let mut detections = records
+        .drain(..)
         .into_iter()
         .filter(|record| record.category == "detection")
         .collect::<Vec<_>>();
     if detections.is_empty() {
-        println!("No detections recorded.");
+        detections = store
+            .read_all()?
+            .into_iter()
+            .filter(|record| record.category == "detection")
+            .collect::<Vec<_>>();
+    }
+    if detections.is_empty() {
+        println!("No security alerts recorded.");
         return Ok(());
     }
-    println!("TIXSEC detections:");
+    println!("Security alerts:");
     for record in detections.iter().rev().take(count).rev() {
-        print!("{}", render_event_summary(record));
-        println!("  Details: {}", record.original);
+        let reason = record
+            .original
+            .split_once("reason=")
+            .and_then(|(_, rest)| rest.split(';').next())
+            .map(str::trim)
+            .unwrap_or("Recent activity matched a TIXSEC security rule.");
+        println!("  {}", rule_label(&record.resource));
+        println!("    Priority: {}", result_label(&record.result));
+        println!("    Time: {}", format_time_utc(record.collected_unix));
+        println!("    Who or what: {}", actor_label(&record.actor));
+        println!(
+            "    What happened: {}",
+            rule_reason(&record.resource).unwrap_or(reason)
+        );
+        println!("    Record: #{}", record.sequence);
     }
     Ok(())
 }
 
 fn print_activity(count: usize) -> Result<()> {
     let application = Application::new()?;
-    let store = EventStore::open(&application.paths().events)?;
-    let records = store.read_all()?;
+    let store = EventStore::open_query(&application.paths().events);
+    let records = store.tail_matching(count, 64 * 1024 * 1024, |record| {
+        is_activity_feed_event(&record.category, &record.operation, &record.result)
+    })?;
     if records.is_empty() {
         println!("No security activity recorded yet.");
         return Ok(());
     }
-    println!("Recent TIXSEC activity:");
-    for record in records.iter().rev().take(count).rev() {
-        println!(
-            "  {} | {} | {} | {}",
-            record.sequence, record.category, record.operation, record.result
-        );
+    println!("Recent activity:");
+    for record in &records {
+        print_event_record(record, false);
+    }
+    println!("Tip: run 'tixsec history' for full details or 'tixsec events tail {count}' for raw records.");
+    Ok(())
+}
+
+fn print_history(count: usize) -> Result<()> {
+    let application = Application::new()?;
+    let store = EventStore::open_query(&application.paths().events);
+    let records = store.tail_matching(count, 64 * 1024 * 1024, |record| {
+        is_activity_feed_event(&record.category, &record.operation, &record.result)
+    })?;
+    if records.is_empty() {
+        println!("No activity history recorded yet.");
+        return Ok(());
+    }
+    println!("Activity history:");
+    for record in &records {
+        print_event_record(record, true);
     }
     Ok(())
+}
+
+fn print_event_record(record: &EventRecord, detailed: bool) {
+    let title = event_title(&record.category, &record.operation, &record.result);
+    let description = event_description(
+        &record.category,
+        &record.operation,
+        &record.result,
+        &record.actor,
+        &record.resource,
+        &record.original,
+    );
+    println!("  {}  {}", format_time_utc(record.collected_unix), title);
+    println!("    {description}");
+    if detailed {
+        println!("    Who or what: {}", actor_label(&record.actor));
+        println!(
+            "    Where: {}",
+            resource_label(&record.category, &record.resource)
+        );
+        println!("    Process: {}", process_label(&record.process));
+        println!("    Source: {}", source_label(&record.source));
+        println!("    Type: {}", category_label(&record.category));
+        println!("    Action: {}", operation_label(&record.operation));
+        let result = if record.category == "correlation" {
+            confidence_label(&record.result)
+        } else {
+            result_label(&record.result)
+        };
+        println!("    Result: {result}");
+        println!("    Record: #{}", record.sequence);
+    }
+}
+
+fn format_time_utc(seconds: u64) -> String {
+    let remainder = seconds % 86_400;
+    format!(
+        "{:02}:{:02}:{:02} UTC",
+        remainder / 3600,
+        (remainder % 3600) / 60,
+        remainder % 60
+    )
 }
 
 fn run_interactive_menu() -> Result<()> {
@@ -1316,59 +1491,52 @@ fn print_network_status() -> Result<()> {
 
 fn print_network_history(count: usize) -> Result<()> {
     let application = Application::new()?;
-    let store = EventStore::open(&application.paths().events)?;
-    let records = store.read_all()?;
-    let network_events = records
-        .into_iter()
-        .filter(|record| {
-            record.category == "network_snapshot" || record.category == "network_policy"
-        })
-        .collect::<Vec<_>>();
+    let network_events = recent_events_for_categories(
+        &application.paths().events,
+        &[
+            "network_snapshot",
+            "network_policy",
+            "network_snapshot_absence",
+        ],
+        count,
+    )?;
     if network_events.is_empty() {
-        println!("No persisted network events.");
+        println!("No network activity recorded yet.");
         return Ok(());
     }
+    println!("Network history:");
     for record in network_events.iter().rev().take(count).rev() {
-        print!("{}", render_event_summary(record));
-        println!("  Original: {}", record.original);
+        print_event_record(record, true);
     }
     Ok(())
 }
 
 fn print_file_history(count: usize) -> Result<()> {
     let application = Application::new()?;
-    let store = EventStore::open(&application.paths().events)?;
-    let records = store.read_all()?;
-    let file_events = records
-        .into_iter()
-        .filter(|record| record.category == "file_integrity")
-        .collect::<Vec<_>>();
+    let file_events =
+        recent_events_for_categories(&application.paths().events, &["file_integrity"], count)?;
     if file_events.is_empty() {
-        println!("No persisted protected-file events.");
+        println!("No protected file activity recorded yet.");
         return Ok(());
     }
+    println!("File protection history:");
     for record in file_events.iter().rev().take(count).rev() {
-        print!("{}", render_event_summary(record));
-        println!("  Original: {}", record.original);
+        print_event_record(record, true);
     }
     Ok(())
 }
 
 fn print_process_history(count: usize) -> Result<()> {
     let application = Application::new()?;
-    let store = EventStore::open(&application.paths().events)?;
-    let records = store.read_all()?;
-    let process_events = records
-        .into_iter()
-        .filter(|record| record.category == "process_lifecycle")
-        .collect::<Vec<_>>();
+    let process_events =
+        recent_events_for_categories(&application.paths().events, &["process_lifecycle"], count)?;
     if process_events.is_empty() {
-        println!("No persisted process lifecycle events.");
+        println!("No process activity recorded yet.");
         return Ok(());
     }
+    println!("Process history:");
     for record in process_events.iter().rev().take(count).rev() {
-        print!("{}", render_event_summary(record));
-        println!("  Original: {}", record.original);
+        print_event_record(record, true);
     }
     Ok(())
 }
@@ -1424,21 +1592,32 @@ fn print_process_ancestry(identity: &str) -> Result<()> {
 
 fn print_authentication_history(count: usize) -> Result<()> {
     let application = Application::new()?;
-    let store = EventStore::open(&application.paths().events)?;
-    let records = store.read_all()?;
-    let authentication = records
-        .into_iter()
-        .filter(|record| record.category == "authentication")
-        .collect::<Vec<_>>();
+    let authentication =
+        recent_events_for_categories(&application.paths().events, &["authentication"], count)?;
     if authentication.is_empty() {
-        println!("No persisted authentication events.");
+        println!("No sign-in activity recorded yet.");
         return Ok(());
     }
+    println!("Sign-in history:");
     for record in authentication.iter().rev().take(count).rev() {
-        print!("{}", render_event_summary(record));
-        println!("  Original: {}", record.original);
+        print_event_record(record, true);
     }
     Ok(())
+}
+
+fn recent_events_for_categories(
+    path: &Path,
+    categories: &[&str],
+    count: usize,
+) -> Result<Vec<EventRecord>> {
+    let store = EventStore::open_query(path);
+    let mut records = store.tail(count.saturating_mul(10).min(1000))?;
+    records.retain(|record| categories.contains(&record.category.as_str()));
+    if records.len() < count {
+        records = store.read_all()?;
+        records.retain(|record| categories.contains(&record.category.as_str()));
+    }
+    Ok(records)
 }
 
 fn print_authentication_investigation(threshold: usize) -> Result<()> {
@@ -1478,9 +1657,8 @@ fn print_authentication_investigation(threshold: usize) -> Result<()> {
 
 fn print_event_store_status() -> Result<()> {
     let application = Application::new()?;
-    let mut store = EventStore::open(&application.paths().events)
+    let status = EventStore::verify_read_only(&application.paths().events)
         .map_err(|error| Error::storage(format!("event store verification failed: {error}")))?;
-    let status = store.verify()?;
     println!("Event store: {}", status.path.display());
     println!("Event store valid: {}", yes_no(status.valid));
     println!("Event records: {}", status.record_count);

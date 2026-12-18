@@ -36,6 +36,10 @@ const DOCUMENTS: &[&str] = &[
     "docs/known-limitations.md",
     "docs/release-notes.md",
     "docs/process-monitoring.md",
+    "docs/local-auth-demo.md",
+    "docs/system-guide.md",
+    "assets/fonts/OFL.txt",
+    "assets/icons/FontAwesome-LICENSE.txt",
 ];
 
 #[derive(Clone, Debug)]

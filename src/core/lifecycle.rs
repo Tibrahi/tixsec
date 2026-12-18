@@ -79,6 +79,20 @@ impl Application {
         &self.paths
     }
 
+    pub fn ensure_required_files(&mut self) -> Result<()> {
+        self.paths.ensure_root()?;
+        if !self.paths.config.exists() {
+            Config::initialize(&self.paths.config)?;
+        }
+        if !self.paths.profile.exists() {
+            MachineProfile::initialize(&self.paths.profile)?;
+        }
+        NetworkPolicy::initialize(&self.paths.network_policy)?;
+        RuleSet::initialize(&self.paths.rules)?;
+        EnforcementPolicy::initialize(&self.paths.root.join("config/enforcement.conf"))?;
+        Ok(())
+    }
+
     pub fn initialize(&mut self) -> Result<()> {
         if self.state != ProtectionState::Stopped {
             return Err(Error::lifecycle(
@@ -92,12 +106,9 @@ impl Application {
         }
         self.state = ProtectionState::Initializing;
         let initialization = (|| -> Result<()> {
-            self.paths.ensure_root()?;
-            self.config = Some(Config::initialize(&self.paths.config)?);
+            self.ensure_required_files()?;
+            self.config = Some(Config::load(&self.paths.config)?);
             self.profile = Some(MachineProfile::initialize(&self.paths.profile)?);
-            NetworkPolicy::initialize(&self.paths.network_policy)?;
-            RuleSet::initialize(&self.paths.rules)?;
-            EnforcementPolicy::initialize(&self.paths.root.join("config/enforcement.conf"))?;
             Ok(())
         })();
         if let Err(error) = initialization {

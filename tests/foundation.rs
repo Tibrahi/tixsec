@@ -453,6 +453,26 @@ fn local_uninstall_stops_engine_and_removes_verified_state() {
 }
 
 #[test]
+fn older_local_state_is_repaired_with_missing_policy_files_before_start() {
+    let state = TemporaryState::new("legacy-state-repair");
+    assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
+    fs::remove_file(state.path.join("config/rules.conf")).expect("test must remove rules file");
+    fs::remove_file(state.path.join("config/network-policy.conf"))
+        .expect("test must remove network policy file");
+    fs::remove_file(state.path.join("config/enforcement.conf"))
+        .expect("test must remove enforcement policy file");
+    assert_success(
+        &state,
+        &["start"],
+        &["TIXSEC started.", "Protection state: DEGRADED"],
+    );
+    assert!(state.path.join("config/rules.conf").is_file());
+    assert!(state.path.join("config/network-policy.conf").is_file());
+    assert!(state.path.join("config/enforcement.conf").is_file());
+    assert_success(&state, &["stop"], &["TIXSEC stopped safely."]);
+}
+
+#[test]
 fn sentinel_starts_independently_reports_degraded_and_stops_cleanly() {
     let state = TemporaryState::new("sentinel-lifecycle");
     assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
@@ -500,7 +520,7 @@ fn sentinel_starts_independently_reports_degraded_and_stops_cleanly() {
     );
     assert_success(
         &state,
-        &["events", "tail", "100"],
+        &["events", "tail", "1000"],
         &[
             "Event:",
             "Category: process_lifecycle",
@@ -782,7 +802,11 @@ fn real_network_connections_are_observed_associated_and_policy_evaluated() {
     assert_success(
         &state,
         &["network", "history", "10"],
-        &["Category: network_snapshot", "Category: network_policy"],
+        &[
+            "Network history:",
+            "Type: Network connection",
+            "Type: Network policy check",
+        ],
     );
 }
 
@@ -830,15 +854,15 @@ fn real_protected_file_changes_are_detected_and_persisted() {
     assert_success(
         &state,
         &["file", "history", "10"],
-        &["Category: file_integrity"],
+        &["File protection history:", "Type: File protection"],
     );
     assert_success(
         &state,
         &["alerts"],
         &[
-            "Category: detection",
-            "Resource: TIXSEC-FILE-001",
-            "Result: medium",
+            "Security alerts:",
+            "Protected file changed",
+            "Priority: Medium priority",
         ],
     );
     assert_success(
@@ -975,7 +999,7 @@ fn real_process_lifecycle_changes_are_persisted_with_stable_identity() {
     assert_success(
         &state,
         &["process", "history", "10"],
-        &["Category: process_lifecycle"],
+        &["Process history:", "Type: Process activity"],
     );
 }
 
@@ -986,12 +1010,130 @@ fn authentication_commands_are_truthful_when_no_events_exist() {
     assert_success(
         &state,
         &["auth", "history", "10"],
-        &["No persisted authentication events."],
+        &["No sign-in activity recorded yet."],
     );
     assert_success(
         &state,
         &["auth", "investigate"],
         &["No repeated failed-authentication finding at threshold 3 within 300 seconds."],
+    );
+}
+
+#[test]
+fn configured_direct_sshd_log_is_monitored_and_produces_an_incident() {
+    let state = TemporaryState::new("auth-direct-log");
+    assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
+    let auth_log = state.path.join("auth-demo.log");
+    fs::write(&auth_log, "Server listening on 127.0.0.1 port 22222.\n")
+        .expect("test authentication log must be created");
+    let protected = state.path.join("protected.conf");
+    fs::write(&protected, b"baseline").expect("test protected file must be written");
+    let config_path = state.path.join("config/settings.conf");
+    let configured = fs::read_to_string(&config_path)
+        .expect("configuration must be readable")
+        .replace("health_check_interval_ms = 1000", "health_check_interval_ms = 50")
+        .replace(
+            "protected_paths = /etc/passwd,/etc/shadow,/etc/sudoers,/etc/ssh/sshd_config,/etc/systemd/system",
+            &format!("protected_paths = {}", protected.display()),
+        )
+        .replace(
+            "authentication_logs = /var/log/auth.log,/var/log/secure",
+            &format!("authentication_logs = {}", auth_log.display()),
+        );
+    fs::write(&config_path, configured).expect("test must configure authentication log");
+    assert_success(
+        &state,
+        &["sentinel", "start"],
+        &[
+            "SENTINEL started and verified.",
+            "Protection state: DEGRADED",
+        ],
+    );
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .open(&auth_log)
+        .expect("test authentication log must be appendable");
+    for port in [51001u16, 51002, 51003] {
+        writeln!(
+            log,
+            "Failed password for invalid user demo_target from 127.0.0.1 port {port} ssh2"
+        )
+        .expect("test must append a direct sshd authentication line");
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut detected = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(events) = fs::read_to_string(state.path.join("events/events.log")) {
+            if events.contains("account:demo_target") && events.contains("TIXSEC-AUTH-001") {
+                detected = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_success(
+        &state,
+        &["sentinel", "stop"],
+        &["SENTINEL controlled shutdown verified."],
+    );
+    assert!(
+        detected,
+        "configured sshd log must produce authentication detection"
+    );
+    assert_success(
+        &state,
+        &["auth", "history", "10"],
+        &[
+            "Sign-in history:",
+            "Sign-in attempt for an unknown account",
+            "Account demo_target",
+            "Result: Unknown account",
+        ],
+    );
+    assert_success(
+        &state,
+        &["alerts"],
+        &[
+            "Security alerts:",
+            "Repeated failed sign-in attempts",
+            "Priority: High priority",
+            "Three or more failed sign-in attempts",
+        ],
+    );
+    assert_success(
+        &state,
+        &["incidents"],
+        &[
+            "Repeated failed sign-in attempts",
+            "Three or more failed sign-in attempts",
+        ],
+    );
+    let events_before = fs::read_to_string(state.path.join("events/events.log"))
+        .expect("event store must be readable before restart");
+    let recorded_attempts = events_before
+        .matches("Failed password for invalid user demo_target")
+        .count();
+    assert_eq!(recorded_attempts, 3);
+    assert_success(
+        &state,
+        &["sentinel", "start"],
+        &["SENTINEL started and verified."],
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_success(
+        &state,
+        &["sentinel", "stop"],
+        &["SENTINEL controlled shutdown verified."],
+    );
+    let events_after = fs::read_to_string(state.path.join("events/events.log"))
+        .expect("event store must be readable after restart");
+    assert_eq!(
+        events_after
+            .matches("Failed password for invalid user demo_target")
+            .count(),
+        recorded_attempts,
+        "restarting SENTINEL must not replay already-ingested authentication lines"
     );
 }
 

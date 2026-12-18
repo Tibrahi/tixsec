@@ -158,7 +158,7 @@ Records are appended to `events/events.log` with mode `0600`. Every record is fl
 
 ## 8. Authentication monitoring
 
-OpenSSH `sshd` lines from `/var/log/auth.log` or `/var/log/secure` are tailed using persistent offsets. Supported observations include failed password, invalid user, accepted password, and accepted publickey. Authentication events are persisted and can be investigated by threshold and a 300-second sliding window.
+OpenSSH `sshd` lines from `/var/log/auth.log`, `/var/log/secure`, or paths configured through `authentication_logs` in `config/settings.conf` are tailed using persistent offsets in `runtime/authentication.offsets`. Both syslog-prefixed lines and direct `sshd -E` lines are parsed. Supported observations include failed password, invalid user, accepted password, and accepted publickey. Authentication events are persisted and can be investigated by threshold and a 300-second sliding window.
 
 Syslog timestamps without a year are not fabricated: collected time is used and the record quality is explicitly `syslog_time_not_normalized`. Account names and source addresses are never presented as human identity.
 

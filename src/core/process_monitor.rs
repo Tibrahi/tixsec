@@ -13,6 +13,7 @@ struct ProcessInstance {
     effective_uid: Option<u32>,
     state: char,
     last_seen_sequence: u64,
+    last_relationship: Option<String>,
 }
 
 #[derive(Debug)]
@@ -77,9 +78,12 @@ impl ProcessTracker {
                 Some(existing) if existing.identity == *identity => {
                     existing.last_seen_sequence = snapshot_sequence;
                     existing.parent_identity = parent_identity.clone();
+                    let meaningful_state_change = existing.state != observation.state
+                        && (matches!(existing.state, 'T' | 't' | 'Z')
+                            || matches!(observation.state, 'T' | 't' | 'Z'));
                     if existing.executable != observation.executable
                         || existing.effective_uid != observation.effective_uid
-                        || existing.state != observation.state
+                        || meaningful_state_change
                     {
                         events.push(attribute_change_event(
                             existing,
@@ -90,8 +94,8 @@ impl ProcessTracker {
                         ));
                         existing.executable = observation.executable.clone();
                         existing.effective_uid = observation.effective_uid;
-                        existing.state = observation.state;
                     }
+                    existing.state = observation.state;
                 }
                 Some(existing) => {
                     events.push(identity_change_event(existing, now, snapshot_sequence));
@@ -128,13 +132,24 @@ impl ProcessTracker {
         }
 
         for (pid, (_identity, observation)) in &current {
-            if let Some(instance) = self.instances_by_pid.get(pid) {
-                events.push(parent_relationship_event(
-                    instance,
-                    observation,
-                    now,
-                    snapshot_sequence,
-                ));
+            let parent_identity = current
+                .get(&observation.ppid)
+                .map(|(identity, _)| identity.clone());
+            let relationship_key = format!(
+                "{}:{}",
+                observation.ppid,
+                parent_identity.as_deref().unwrap_or("unavailable")
+            );
+            if let Some(instance) = self.instances_by_pid.get_mut(pid) {
+                if instance.last_relationship.as_deref() != Some(relationship_key.as_str()) {
+                    events.push(parent_relationship_event(
+                        instance,
+                        observation,
+                        now,
+                        snapshot_sequence,
+                    ));
+                    instance.last_relationship = Some(relationship_key);
+                }
             }
         }
         events
@@ -156,6 +171,7 @@ fn current_instance(
         effective_uid: observation.effective_uid,
         state: observation.state,
         last_seen_sequence: snapshot_sequence,
+        last_relationship: None,
     }
 }
 
@@ -422,5 +438,10 @@ mod tests {
             .iter()
             .any(|event| event.operation == "process_parent_relationship"
                 && event.quality.contains("matching_parent_instance")));
+        let repeated =
+            tracker.ingest_snapshot(&[observation(10, 1, 100), observation(1, 0, 50)], 300);
+        assert!(!repeated
+            .iter()
+            .any(|event| event.operation == "process_parent_relationship"));
     }
 }

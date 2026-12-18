@@ -5,10 +5,12 @@
 - Real OpenSSH `sshd` authentication log tailing from:
   - `/var/log/auth.log`
   - `/var/log/secure`
+  - Configurable paths through `authentication_logs` in `config/settings.conf`
+- Direct `sshd -E` log lines without a syslog prefix (for example, `Failed password for invalid user ...`).
 - Native binary Linux authentication-record parsing for:
   - `/var/log/wtmp` (successful login records)
   - `/var/log/btmp` (failed login records where readable)
-- Persistent byte offsets so unchanged lines are not ingested repeatedly.
+- Persistent byte offsets in `runtime/authentication.offsets` so unchanged lines are not ingested repeatedly across SENTINEL restarts.
 - Log-rotation/truncation detection and explicit gaps.
 - 1 MiB initial tail-window limit with an explicit gap when earlier content is skipped.
 - Partial trailing lines are held until completed.

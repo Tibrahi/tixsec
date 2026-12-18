@@ -4,13 +4,13 @@ use crate::core::profile::PRODUCT_VERSION;
 use crate::core::sha256::sha256_hex;
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CHAIN_FORMAT: &str = "tixsec-evidence-chain-v1";
-const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const MANIFEST_FORMAT: &str = "tixsec-evidence-export-v1";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -150,6 +150,14 @@ impl EvidenceChain {
             )));
         }
         let mut appended = 0u64;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&self.path)
+            .map_err(|error| Error::io("failed to open evidence chain for append", error))?;
+        let mut buffer = String::new();
+        let mut pending = 0usize;
         for record in &records[entries.len()..] {
             let chain_sequence = entries.len() as u64 + 1;
             let previous_hash = entries
@@ -168,22 +176,101 @@ impl EvidenceChain {
                 collected_unix: record.collected_unix,
             };
             entry.record_hash = format!("sha256:{}", sha256_hex(entry.payload().as_bytes()));
-            let mut line = entry.render_line();
-            line.push('\n');
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(&self.path)
-                .map_err(|error| Error::io("failed to open evidence chain for append", error))?;
-            file.write_all(line.as_bytes())
-                .map_err(|error| Error::io("failed to append evidence chain record", error))?;
-            file.sync_all()
-                .map_err(|error| Error::io("failed to flush evidence chain record", error))?;
+            buffer.push_str(&entry.render_line());
+            buffer.push('\n');
             entries.push(entry);
             appended += 1;
+            pending += 1;
+            if pending >= 1024 {
+                file.write_all(buffer.as_bytes())
+                    .map_err(|error| Error::io("failed to append evidence chain records", error))?;
+                file.sync_all()
+                    .map_err(|error| Error::io("failed to flush evidence chain records", error))?;
+                buffer.clear();
+                pending = 0;
+            }
+        }
+        if !buffer.is_empty() {
+            file.write_all(buffer.as_bytes())
+                .map_err(|error| Error::io("failed to append evidence chain records", error))?;
+            file.sync_all()
+                .map_err(|error| Error::io("failed to flush evidence chain records", error))?;
         }
         Ok(appended)
+    }
+
+    pub fn tail_state(&self) -> Result<(u64, String)> {
+        if !self.path.exists() {
+            return Ok((0, GENESIS_HASH.to_owned()));
+        }
+        let mut file = fs::File::open(&self.path)
+            .map_err(|error| Error::io("failed to open evidence chain", error))?;
+        let length = file
+            .metadata()
+            .map(|metadata| metadata.len())
+            .map_err(|error| Error::io("failed to inspect evidence chain", error))?;
+        if length == 0 {
+            return Ok((0, GENESIS_HASH.to_owned()));
+        }
+        let start = length.saturating_sub(4096);
+        file.seek(SeekFrom::Start(start))
+            .map_err(|error| Error::io("failed to seek evidence chain tail", error))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|error| Error::io("failed to read evidence chain tail", error))?;
+        let text = String::from_utf8_lossy(&bytes);
+        let line = text
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .ok_or_else(|| Error::storage("evidence chain tail contains no records"))?;
+        let entry = ChainEntry::parse_line(line)?;
+        Ok((entry.chain_sequence, entry.record_hash))
+    }
+
+    pub fn append_records(
+        &self,
+        records: &[EventRecord],
+        first_chain_sequence: u64,
+        mut previous_hash: String,
+    ) -> Result<(u64, String)> {
+        if records.is_empty() {
+            return Ok((0, previous_hash));
+        }
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| Error::io("failed to create evidence chain directory", error))?;
+        }
+        let mut buffer = String::new();
+        for (index, record) in records.iter().enumerate() {
+            let chain_sequence = first_chain_sequence + index as u64;
+            let event_line_sha256 = sha256_hex(record.render_line().as_bytes());
+            let mut entry = ChainEntry {
+                chain_sequence,
+                event_sequence: record.sequence,
+                event_id: record.event_id.clone(),
+                event_line_sha256,
+                previous_hash: previous_hash.clone(),
+                record_hash: String::new(),
+                category: record.category.clone(),
+                collected_unix: record.collected_unix,
+            };
+            entry.record_hash = format!("sha256:{}", sha256_hex(entry.payload().as_bytes()));
+            previous_hash = entry.record_hash.clone();
+            buffer.push_str(&entry.render_line());
+            buffer.push('\n');
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&self.path)
+            .map_err(|error| Error::io("failed to open evidence chain for append", error))?;
+        file.write_all(buffer.as_bytes())
+            .map_err(|error| Error::io("failed to append evidence chain records", error))?;
+        file.sync_all()
+            .map_err(|error| Error::io("failed to flush evidence chain records", error))?;
+        Ok((records.len() as u64, previous_hash))
     }
 
     pub fn verify(&self, records: &[EventRecord]) -> Result<EvidenceVerificationReport> {
@@ -221,6 +308,30 @@ impl EvidenceChain {
             event_match_valid,
             issues,
         })
+    }
+}
+
+/// Verify the live event store against the evidence chain while tolerating a
+/// short SENTINEL update window. Both files are re-read on each retry so the
+/// check does not compare a stale event snapshot with a newer chain.
+pub fn verify_store_and_chain(
+    events_path: &Path,
+    chain_path: &Path,
+) -> Result<EvidenceVerificationReport> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let store = EventStore::open_read_only(events_path)?;
+        let records = store.read_all()?;
+        let chain = EvidenceChain::new(chain_path.to_path_buf());
+        let report = chain.verify(&records)?;
+        if report.valid()
+            || !report.chain_continuity_valid
+            || report.chain_records == report.event_records
+            || Instant::now() >= deadline
+        {
+            return Ok(report);
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -320,59 +431,71 @@ impl EvidenceExporter {
                 "export destination already exists; choose a new directory",
             ));
         }
-        let status = EventStore::verify_read_only(events_path)?;
-        if !status.valid {
-            return Err(Error::storage(format!(
-                "event store is invalid: {}",
-                status.issues.join("; ")
-            )));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let verification = verify_store_and_chain(events_path, chain_path)?;
+            if !verification.valid() {
+                return Err(Error::storage(format!(
+                    "evidence chain verification failed: {}",
+                    verification.issues.join("; ")
+                )));
+            }
+            let mut_store = EventStore::open_read_only(events_path)?;
+            let records = mut_store.read_all()?;
+            let events_bytes = fs::read(events_path)
+                .map_err(|error| Error::io("failed to read event store for export", error))?;
+            let chain_bytes = fs::read(chain_path)
+                .map_err(|error| Error::io("failed to read evidence chain for export", error))?;
+            fs::create_dir_all(destination)
+                .map_err(|error| Error::io("failed to create evidence export directory", error))?;
+            let export_events = destination.join("events.log");
+            let export_chain = destination.join("chain.log");
+            fs::write(&export_events, &events_bytes)
+                .map_err(|error| Error::io("failed to write exported event store", error))?;
+            fs::write(&export_chain, &chain_bytes)
+                .map_err(|error| Error::io("failed to write exported evidence chain", error))?;
+            let exported_unix = unix_now();
+            let last_record_hash = records
+                .last()
+                .map(|record| format!("sha256:{}", sha256_hex(record.render_line().as_bytes())))
+                .unwrap_or_else(|| GENESIS_HASH.to_owned());
+            let manifest = format!(
+                "format = {MANIFEST_FORMAT}\nproduct = TIXSEC\nproduct_version = {PRODUCT_VERSION}\nexported_unix = {exported_unix}\nevent_count = {}\nchain_count = {}\nlast_event_id = {}\nlast_event_hash = {}\nevents_sha256 = {}\nchain_sha256 = {}\nverification = verified\n",
+                records.len(),
+                verification.chain_records,
+                records.last().map(|record| record.event_id.as_str()).unwrap_or("unavailable"),
+                last_record_hash,
+                sha256_hex(&events_bytes),
+                sha256_hex(&chain_bytes)
+            );
+            let manifest_path = destination.join("manifest.txt");
+            fs::write(&manifest_path, manifest.as_bytes())
+                .map_err(|error| Error::io("failed to write evidence export manifest", error))?;
+            let export_verification = Self::verify_export(destination);
+            match export_verification {
+                Ok(report) if report.valid() => {
+                    return Ok(EvidenceExportReport {
+                        destination: destination.to_path_buf(),
+                        event_count: report.event_records,
+                        chain_count: report.chain_records,
+                        events_sha256: sha256_hex(&events_bytes),
+                        chain_sha256: sha256_hex(&chain_bytes),
+                    });
+                }
+                Ok(_) | Err(_) if Instant::now() < deadline => {
+                    let _ = fs::remove_dir_all(destination);
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Ok(_) => {
+                    let _ = fs::remove_dir_all(destination);
+                    return Err(Error::storage("exported evidence verification failed"));
+                }
+                Err(error) => {
+                    let _ = fs::remove_dir_all(destination);
+                    return Err(error);
+                }
+            }
         }
-        let mut_store = EventStore::open_read_only(events_path)?;
-        let records = mut_store.read_all()?;
-        let chain = EvidenceChain::new(chain_path.to_path_buf());
-        let verification = chain.verify(&records)?;
-        if !verification.valid() {
-            return Err(Error::storage(format!(
-                "evidence chain verification failed: {}",
-                verification.issues.join("; ")
-            )));
-        }
-        fs::create_dir_all(destination)
-            .map_err(|error| Error::io("failed to create evidence export directory", error))?;
-        let export_events = destination.join("events.log");
-        let export_chain = destination.join("chain.log");
-        let events_bytes = fs::read(events_path)
-            .map_err(|error| Error::io("failed to read event store for export", error))?;
-        let chain_bytes = fs::read(chain_path)
-            .map_err(|error| Error::io("failed to read evidence chain for export", error))?;
-        fs::write(&export_events, &events_bytes)
-            .map_err(|error| Error::io("failed to write exported event store", error))?;
-        fs::write(&export_chain, &chain_bytes)
-            .map_err(|error| Error::io("failed to write exported evidence chain", error))?;
-        let exported_unix = unix_now();
-        let last_record_hash = records
-            .last()
-            .map(|record| format!("sha256:{}", sha256_hex(record.render_line().as_bytes())))
-            .unwrap_or_else(|| GENESIS_HASH.to_owned());
-        let manifest = format!(
-            "format = {MANIFEST_FORMAT}\nproduct = TIXSEC\nproduct_version = {PRODUCT_VERSION}\nexported_unix = {exported_unix}\nevent_count = {}\nchain_count = {}\nlast_event_id = {}\nlast_event_hash = {}\nevents_sha256 = {}\nchain_sha256 = {}\nverification = verified\n",
-            records.len(),
-            verification.chain_records,
-            records.last().map(|record| record.event_id.as_str()).unwrap_or("unavailable"),
-            last_record_hash,
-            sha256_hex(&events_bytes),
-            sha256_hex(&chain_bytes)
-        );
-        let manifest_path = destination.join("manifest.txt");
-        fs::write(&manifest_path, manifest.as_bytes())
-            .map_err(|error| Error::io("failed to write evidence export manifest", error))?;
-        Ok(EvidenceExportReport {
-            destination: destination.to_path_buf(),
-            event_count: records.len() as u64,
-            chain_count: verification.chain_records,
-            events_sha256: sha256_hex(&events_bytes),
-            chain_sha256: sha256_hex(&chain_bytes),
-        })
     }
 
     pub fn verify_export(destination: &Path) -> Result<EvidenceVerificationReport> {
@@ -436,4 +559,59 @@ fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::events::EventInput;
+
+    fn input(index: u64) -> EventInput {
+        EventInput {
+            category: "authentication".to_owned(),
+            source: "test".to_owned(),
+            observed_unix: index,
+            collected_unix: index,
+            quality: "test".to_owned(),
+            actor: format!("account:test{index}"),
+            process: "unavailable".to_owned(),
+            resource: "resource".to_owned(),
+            operation: "ssh_login_attempt".to_owned(),
+            result: "failed".to_owned(),
+            original: format!("line {index}"),
+        }
+    }
+
+    #[test]
+    fn incremental_chain_append_matches_full_verification() {
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-evidence-incremental-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let events_path = root.join("events.log");
+        let chain_path = root.join("chain.log");
+        let mut store = EventStore::open(&events_path).unwrap();
+        for index in 1..=3 {
+            store.append(input(index)).unwrap();
+        }
+        let records = store.read_all().unwrap();
+        let chain = EvidenceChain::new(chain_path.clone());
+        chain.sync(&records).unwrap();
+        let (count, hash) = chain.tail_state().unwrap();
+        assert_eq!(count, 3);
+
+        store.append(input(4)).unwrap();
+        let all = store.read_all().unwrap();
+        let (appended, new_hash) = chain
+            .append_records(&all[3..], count + 1, hash.clone())
+            .unwrap();
+        assert_eq!(appended, 1);
+        let (new_count, tail_hash) = chain.tail_state().unwrap();
+        assert_eq!(new_count, 4);
+        assert_eq!(tail_hash, new_hash);
+        assert!(chain.verify(&all).unwrap().valid());
+        let _ = fs::remove_dir_all(root);
+    }
 }

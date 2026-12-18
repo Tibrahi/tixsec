@@ -23,7 +23,7 @@ Current status:
 - **Phase 16 complete for validation:** non-destructive self-tests, corruption/recovery checks, evidence tamper tests, deterministic detection/correlation tests, and enforcement approval tests.
 - **Phase 17 implemented for Linux release preparation:** native USTAR packaging, safe upgrade command, user/admin/security/troubleshooting documentation. Privileged service installation and reboot validation remain pending.
 
-TIXSEC does **not** yet persist events, detect threats, preserve forensic evidence, enforce restrictions, or provide a dashboard. Protection therefore remains `DEGRADED`, never `ACTIVE`.
+TIXSEC now persists events, evaluates deterministic detection rules, preserves hash-linked forensic evidence, supports authorized reversible process containment, and provides a native X11/XWayland dashboard. Protection remains `DEGRADED`, never `ACTIVE`, because privileged deployment validation and some capabilities remain incomplete.
 
 ## Non-negotiable constraints
 
@@ -31,7 +31,7 @@ TIXSEC does **not** yet persist events, detect threats, preserve forensic eviden
 - No third-party Rust crates are used.
 - No external database, security product, cloud service, account system, AI/ML, or external partnership is used.
 - No service-helper command is invoked; systemd integration uses a native D-Bus client implemented with Rust standard-library Unix sockets.
-- Google Fonts and Font Awesome are the only permitted presentation resources; neither is used yet.
+- Google Fonts Roboto is embedded for native dashboard typography; Font Awesome icons are embedded as a native bitmap atlas.
 
 ## Build and test
 
@@ -48,6 +48,7 @@ cargo test -- --ignored   # local Unix socket / systemd-dependent tests where pe
 tixsec setup        # initialize and start locally
 tixsec gui          # native graphical dashboard
 tixsec dashboard    # clean terminal dashboard
+tixsec history      # detailed plain-language action history
 tixsec activity     # recent activity
 tixsec check        # health and evidence check
 tixsec start
@@ -56,7 +57,40 @@ sudo tixsec enable  # install native systemd service
 sudo tixsec disable # remove native systemd service
 ```
 
-The graphical desktop is not implemented yet. `dashboard` is a clean terminal view.
+`tixsec gui` opens the native X11/XWayland dashboard with Roboto typography, the original animated TIXSEC GIF logo, Font Awesome icons, dark/light themes, and Overview, History, Incidents, Profile, and Settings pages. `tixsec dashboard` is the clean terminal view.
+
+For the full feature and command guide, see [Complete system guide](docs/system-guide.md).
+
+## Local authentication demo
+
+For a screen-recording demo that does not log out the current user and does not modify system authentication logs:
+
+```sh
+./scripts/auth-demo.sh clean
+./scripts/auth-demo.sh start
+./scripts/auth-demo.sh attack
+./scripts/auth-demo.sh file
+./scripts/auth-demo.sh show
+./scripts/auth-demo.sh gui
+./scripts/auth-demo.sh stop
+```
+
+See [Local authentication demo](docs/local-auth-demo.md) for the full manual flow, safety notes, and cleanup.
+
+To run every locally available feature in one isolated state directory, including auth, file integrity, process containment, evidence export, incidents, packaging, and optional GUI:
+
+```sh
+./scripts/test-all-local.sh
+```
+
+Short local checks:
+
+```sh
+tixsec test system   # check that the installation is working
+tixsec test login    # safe device sign-in test without signing out
+tixsec test file     # protected file create/read/update/delete test
+tixsec test          # choose a test interactively
+```
 
 ## Advanced terminal commands
 
@@ -139,3 +173,5 @@ sudo ./target/release/tixsec service uninstall
 - [Troubleshooting](docs/troubleshooting.md)
 - [Known limitations](docs/known-limitations.md)
 - [Release notes](docs/release-notes.md)
+- [Local authentication demo](docs/local-auth-demo.md)
+- [Complete system guide](docs/system-guide.md)
