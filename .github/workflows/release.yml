@@ -37,16 +37,19 @@ jobs:
           cd dist
           sha256sum "tixsec-linux-${{ matrix.asset }}.tar" > "tixsec-linux-${{ matrix.asset }}.tar.sha256"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: release-${{ matrix.asset }}
           path: dist/*
+          if-no-files-found: error
 
   publish:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v5
         with:
           path: dist
           merge-multiple: true
@@ -54,10 +57,12 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           tag="${GITHUB_REF_NAME}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/* --clobber
+          ls -lh dist
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$tag" dist/* --title "TIXSEC $tag" --generate-notes
+            gh release create "$tag" dist/* --title "TIXSEC $tag" --generate-notes --repo "$GITHUB_REPOSITORY"
           fi
