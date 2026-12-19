@@ -24,11 +24,30 @@ RAW_BASE="${TIXSEC_RAW_URL:-https://raw.githubusercontent.com/Tibrahi/tixsec/mai
 RAW_BASE="${RAW_BASE%/}"
 SCRIPT_URL="${RAW_BASE}/scripts/install-release.sh"
 
-if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$SCRIPT_URL" | bash
-elif command -v wget >/dev/null 2>&1; then
-    wget -q -O - "$SCRIPT_URL" | bash
-else
-    printf 'curl or wget is required to download TIXSEC.\n' >&2
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/tixsec-bootstrap.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+INSTALLER="${WORK}/install-release.sh"
+
+fetch_installer() {
+    if command -v curl >/dev/null 2>&1; then
+        if [[ "$SCRIPT_URL" == https://* ]]; then
+            curl -fsSL --retry 3 --retry-delay 2 --proto '=https' --tlsv1.2 -o "$INSTALLER" "$SCRIPT_URL"
+        else
+            curl -fsSL --retry 3 --retry-delay 2 -o "$INSTALLER" "$SCRIPT_URL"
+        fi
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$INSTALLER" "$SCRIPT_URL"
+    else
+        printf 'curl or wget is required to download TIXSEC.\n' >&2
+        return 1
+    fi
+}
+
+if ! fetch_installer; then
+    printf '\nFailed to download %s\n' "$SCRIPT_URL" >&2
+    printf 'The TIXSEC repository must be public and scripts/install-release.sh must exist on the main branch.\n' >&2
+    printf 'If the source repository is private, publish the installer and release assets in a public repository or mirror.\n' >&2
     exit 1
 fi
+
+bash "$INSTALLER"

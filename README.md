@@ -155,6 +155,10 @@ Download and install with one command (public repository, Linux):
 curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec
 ```
 
+The repository and published release assets must be public for this unauthenticated
+command and for `tixsec update`. If the command returns `404`, see
+[Troubleshooting](docs/troubleshooting.md#one-command-installer-returns-404).
+
 The installer downloads the latest release archive, verifies its SHA-256 checksum, extracts
 the binary, and runs `tixsec install` system-wide.
 

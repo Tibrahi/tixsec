@@ -49,6 +49,10 @@ ls -lh "dist/${ASSET}" "dist/${ASSET}.sha256"
 cat "dist/${ASSET}.sha256"
 
 if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    VISIBILITY="$(gh repo view --json visibility --jq .visibility 2>/dev/null || true)"
+    if [[ -n "$VISIBILITY" && "$VISIBILITY" != "PUBLIC" ]]; then
+        printf '\nWarning: repository visibility is %s; unauthenticated curl install/update require PUBLIC.\n' "$VISIBILITY" >&2
+    fi
     printf '\nEnsure your latest commits are on origin/main before publishing.\n'
     printf 'Publishing GitHub release %s...\n' "$TAG"
     if gh release view "$TAG" >/dev/null 2>&1; then

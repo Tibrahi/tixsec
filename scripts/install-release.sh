@@ -29,7 +29,7 @@ case "$ARCH" in
 esac
 
 ASSET="tixsec-linux-${ARCH}.tar"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/tixsec-install.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 fetch() {
@@ -37,21 +37,35 @@ fetch() {
     local output="$2"
     if command -v curl >/dev/null 2>&1; then
         if [[ "$url" == https://* ]]; then
-            curl -fsSL --proto '=https' --tlsv1.2 -o "$output" "$url"
+            curl -fsSL --retry 3 --retry-delay 2 --proto '=https' --tlsv1.2 -o "$output" "$url"
         else
-            curl -fsSL -o "$output" "$url"
+            curl -fsSL --retry 3 --retry-delay 2 -o "$output" "$url"
         fi
     elif command -v wget >/dev/null 2>&1; then
         wget -q -O "$output" "$url"
     else
         printf 'curl or wget is required to download TIXSEC.\n' >&2
+        return 1
+    fi
+}
+
+fetch_release_file() {
+    local name="$1"
+    local url="${BASE_URL}/${name}"
+    local output="${WORK}/${name}"
+    if ! fetch "$url" "$output"; then
+        printf '\nFailed to download %s\n' "$url" >&2
+        printf 'TIXSEC could not find the release asset. Check that:\n' >&2
+        printf '  1. The repository hosting the release is public and reachable.\n' >&2
+        printf '  2. A release has been published with %s and %s.\n' "$ASSET" "${ASSET}.sha256" >&2
+        printf '  3. TIXSEC_RELEASE_URL points to the correct release asset base URL.\n' >&2
         exit 1
     fi
 }
 
 printf 'Downloading %s...\n' "$ASSET"
-fetch "${BASE_URL}/${ASSET}" "${WORK}/${ASSET}"
-fetch "${BASE_URL}/${ASSET}.sha256" "${WORK}/${ASSET}.sha256"
+fetch_release_file "${ASSET}"
+fetch_release_file "${ASSET}.sha256"
 
 printf 'Verifying SHA-256 checksum...\n'
 (
@@ -67,8 +81,14 @@ printf 'Verifying SHA-256 checksum...\n'
 )
 
 printf 'Extracting TIXSEC...\n'
-tar -xf "${WORK}/${ASSET}" -C "${WORK}" tixsec
+tar --no-same-owner -xf "${WORK}/${ASSET}" -C "${WORK}" tixsec
 chmod 755 "${WORK}/tixsec"
+
+if ! "${WORK}/tixsec" --version >/dev/null 2>&1; then
+    printf 'The downloaded TIXSEC binary could not be executed from %s.\n' "$WORK" >&2
+    printf 'Set TMPDIR to an executable directory and retry.\n' >&2
+    exit 1
+fi
 
 printf 'Installing TIXSEC system-wide...\n'
 "${WORK}/tixsec" install

@@ -45,3 +45,27 @@ tixsec service status
 ```
 
 System installation requires root and a native systemd environment.
+
+## One-command installer returns 404
+
+The one-command installer downloads `install` and `scripts/install-release.sh` from the
+public GitHub repository, then downloads the latest release assets from GitHub Releases.
+
+If `curl` returns `404`, verify that:
+
+1. The repository is public: `curl -I https://github.com/Tibrahi/tixsec` returns `200`.
+2. The installer exists on `main`:
+   `curl -I https://raw.githubusercontent.com/Tibrahi/tixsec/main/install` returns `200`.
+3. A published release contains `tixsec-linux-x86_64.tar` (or `tixsec-linux-aarch64.tar`)
+   and its `.sha256` file. Pushing a `v*` tag or manually running the **Publish TIXSEC
+   release** workflow creates those assets.
+
+If the source repository must stay private, publish `install`, `scripts/install-release.sh`,
+and the release assets in a public repository or mirror, then run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/<public-owner>/<public-repo>/main/install | sudo bash -s tixsec
+```
+
+Set `TIXSEC_RAW_URL` and `TIXSEC_RELEASE_URL` when testing a mirror. `tixsec update` also
+requires public release assets unless `TIXSEC_UPDATE_URL` points to a public mirror.
