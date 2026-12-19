@@ -126,9 +126,8 @@ impl ServiceManager {
         report.cli_installed = true;
 
         let mut manager = SystemdClient::connect_private()?;
-        manager.reload()?;
+        manager.reload_or_restart_unit(UNIT_NAME)?;
         report.manager_reload_verified = true;
-        manager.restart_unit(UNIT_NAME)?;
         wait_for_engine_start(&state_paths)?;
         let status = SentinelSupervisor::observe(&state_paths)?;
         if !status.running || (status.state != "DEGRADED" && status.state != "ACTIVE") {
@@ -163,7 +162,7 @@ impl ServiceManager {
                         return Err(Error::io("failed to remove TIXSEC system unit", error));
                     }
                 }
-                let _ = manager.reload();
+                let _ = manager.reload_no_reply();
             } else {
                 let _ = SentinelSupervisor::stop(&state_paths);
                 remove_enabled_link()?;

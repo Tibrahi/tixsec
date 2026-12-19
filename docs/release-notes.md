@@ -1,3 +1,15 @@
+# TIXSEC 0.1.3 Release Notes
+
+## Systemd installation reliability
+
+- Installation now uses systemd's `ReloadOrRestartUnit` manager method instead of a separate
+  `Reload` plus `RestartUnit` sequence. This reloads the updated unit file and restarts the
+  service in one confirmed D-Bus call.
+- The native systemd client no longer waits on the private-socket `Reload` reply path that
+  systemd 261 drops after reloading. Uninstall uses a no-reply reload request.
+- Verified against a live user systemd manager: `ReloadOrRestartUnit` returns a normal reply
+  and restarts a running service with a new PID.
+
 # TIXSEC 0.1.2 Release Notes
 
 ## Upgrade and cross-platform fixes

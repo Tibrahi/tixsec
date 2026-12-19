@@ -107,9 +107,25 @@ impl SystemdClient {
             .ensure_ok("systemd ListUnits")
     }
 
-    pub fn reload(&mut self) -> Result<()> {
-        self.call("Reload", "", Vec::new())?
-            .ensure_ok("systemd manager reload")
+    pub fn reload_no_reply(&mut self) -> Result<()> {
+        let serial = self.serial;
+        self.serial = self
+            .serial
+            .checked_add(1)
+            .ok_or_else(|| Error::lifecycle("systemd D-Bus serial counter exhausted"))?;
+        let message = encode_method_call_with_flags(
+            serial,
+            SYSTEMD_PATH,
+            SYSTEMD_DESTINATION,
+            SYSTEMD_INTERFACE,
+            "Reload",
+            "",
+            &[],
+            1,
+        );
+        self.stream
+            .write_all(&message)
+            .map_err(|error| Error::io("failed to send systemd D-Bus request", error))
     }
 
     pub fn stop_unit(&mut self, unit: &str) -> Result<()> {
@@ -125,10 +141,10 @@ impl SystemdClient {
             .ensure_ok("systemd unit start")
     }
 
-    pub fn restart_unit(&mut self, unit: &str) -> Result<()> {
+    pub fn reload_or_restart_unit(&mut self, unit: &str) -> Result<()> {
         let body = encode_strings(&[unit, "replace"]);
-        self.call("RestartUnit", "ss", body)?
-            .ensure_ok("systemd unit restart")
+        self.call("ReloadOrRestartUnit", "ss", body)?
+            .ensure_ok("systemd unit reload-or-restart")
     }
 
     fn call(&mut self, member: &str, body_signature: &str, body: Vec<u8>) -> Result<DbusReply> {
@@ -301,6 +317,28 @@ pub fn encode_method_call(
     body_signature: &str,
     body: &[u8],
 ) -> Vec<u8> {
+    encode_method_call_with_flags(
+        serial,
+        path,
+        destination,
+        interface,
+        member,
+        body_signature,
+        body,
+        0,
+    )
+}
+
+fn encode_method_call_with_flags(
+    serial: u32,
+    path: &str,
+    destination: &str,
+    interface: &str,
+    member: &str,
+    body_signature: &str,
+    body: &[u8],
+    flags: u8,
+) -> Vec<u8> {
     let mut fields = Vec::new();
     align(&mut fields, 8);
     fields.extend(header_string_field(1, "o", path));
@@ -315,7 +353,7 @@ pub fn encode_method_call(
 
     let body_length = body.len() as u32;
     let mut message = Vec::new();
-    message.extend_from_slice(&[b'l', 1, 0, 1]);
+    message.extend_from_slice(&[b'l', 1, flags, 1]);
     message.extend_from_slice(&body_length.to_le_bytes());
     message.extend_from_slice(&serial.to_le_bytes());
     message.extend_from_slice(&(fields.len() as u32).to_le_bytes());
@@ -673,6 +711,57 @@ mod tests {
         client
             .list_units()
             .expect("read-only systemd ListUnits must succeed");
+    }
+
+    #[ignore = "requires an accessible user systemd private socket"]
+    #[test]
+    fn real_user_systemd_private_list_units_returns_reply() {
+        let uid = current_effective_uid()
+            .expect("uid must be readable")
+            .expect("uid must be present");
+        let path = Path::new("/run/user")
+            .join(uid.to_string())
+            .join("systemd/private");
+        let mut client =
+            SystemdClient::connect(&path).expect("user systemd private socket must connect");
+        client
+            .list_units()
+            .expect("user systemd ListUnits must reply");
+    }
+
+    #[ignore = "requires an accessible user systemd private socket"]
+    #[test]
+    fn real_user_systemd_private_reload_or_restart_replies() {
+        let uid = current_effective_uid()
+            .expect("uid must be readable")
+            .expect("uid must be present");
+        let path = Path::new("/run/user")
+            .join(uid.to_string())
+            .join("systemd/private");
+        let mut client =
+            SystemdClient::connect(&path).expect("user systemd private socket must connect");
+        let error = client
+            .reload_or_restart_unit("tixsec-nonexistent-test.service")
+            .expect_err("missing unit must return a D-Bus error reply");
+        assert!(error.to_string().contains("reload-or-restart"));
+    }
+
+    #[ignore = "requires TIXSEC_TEST_RELOAD_UNIT to name a running user unit"]
+    #[test]
+    fn real_user_systemd_private_reload_or_restart_restarts_running_unit() {
+        let unit =
+            std::env::var("TIXSEC_TEST_RELOAD_UNIT").expect("TIXSEC_TEST_RELOAD_UNIT must be set");
+        let uid = current_effective_uid()
+            .expect("uid must be readable")
+            .expect("uid must be present");
+        let path = Path::new("/run/user")
+            .join(uid.to_string())
+            .join("systemd/private");
+        let mut client =
+            SystemdClient::connect(&path).expect("user systemd private socket must connect");
+        client
+            .reload_or_restart_unit(&unit)
+            .expect("running user unit must reload and restart");
     }
 
     #[test]
