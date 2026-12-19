@@ -22,10 +22,21 @@ case "$ARCH" in
         ;;
 esac
 
-ASSET="tixsec-linux-${ARCH}.tar"
+HOST_OS="$(uname -s)"
+case "$HOST_OS" in
+    Linux) PLATFORM="linux" ;;
+    Darwin) PLATFORM="macos" ;;
+    MINGW*|MSYS*|CYGWIN*|Windows_NT) PLATFORM="windows" ;;
+    *)
+        printf 'Unsupported operating system: %s\n' "$HOST_OS" >&2
+        exit 1
+        ;;
+esac
+
+ASSET="tixsec-${PLATFORM}-${ARCH}.tar"
 TAG="v${VERSION}"
 
-printf 'Building TIXSEC %s for linux/%s...\n' "$VERSION" "$ARCH"
+printf 'Building TIXSEC %s for %s/%s...\n' "$VERSION" "$PLATFORM" "$ARCH"
 cargo build --release
 
 mkdir -p dist

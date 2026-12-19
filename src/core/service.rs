@@ -241,7 +241,7 @@ fn require_root() -> Result<()> {
     })?;
     if uid != 0 {
         return Err(Error::permission(
-            "native Linux system service management requires root privileges",
+            "native system service management requires root privileges",
         ));
     }
     Ok(())

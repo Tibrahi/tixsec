@@ -17,6 +17,23 @@ if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
     exit 1
 fi
 
+HOST_OS="$(uname -s 2>/dev/null || printf 'unknown')"
+if [[ "$HOST_OS" != "Linux" ]]; then
+    case "$HOST_OS" in
+        Darwin)
+            printf 'This shell release installer targets Linux. On macOS, use scripts/install-macos.sh with a built macOS binary.\n' >&2
+            ;;
+        MINGW*|MSYS*|CYGWIN*|Windows_NT)
+            printf 'This shell release installer targets Linux. On Windows, run scripts/install-windows.ps1 from an elevated PowerShell.\n' >&2
+            ;;
+        *)
+            printf 'Unsupported operating system for this shell release installer: %s\n' "$HOST_OS" >&2
+            printf 'Use the platform installer for your operating system from the TIXSEC repository.\n' >&2
+            ;;
+    esac
+    exit 1
+fi
+
 BASE_URL="${TIXSEC_RELEASE_URL:-https://github.com/Tibrahi/tixsec/releases/latest/download}"
 BASE_URL="${BASE_URL%/}"
 
@@ -142,6 +159,11 @@ fi
 
 printf 'Installing TIXSEC system-wide...\n'
 "${WORK}/tixsec" install
+
+if [[ ! -x /usr/local/bin/tixsec ]]; then
+    printf 'Installation reported success, but /usr/local/bin/tixsec is missing or not executable.\n' >&2
+    exit 1
+fi
 
 printf '\nTIXSEC is installed. Next steps:\n'
 printf '  hash -r\n'

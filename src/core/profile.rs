@@ -48,11 +48,9 @@ impl MachineProfile {
         let operating_system_version = read_trimmed("/etc/os-release")
             .and_then(|text| key_from_os_release(&text, "PRETTY_NAME"))
             .unwrap_or_else(|| "unavailable".to_owned());
-        let kernel_version =
-            read_trimmed("/proc/sys/kernel/osrelease").unwrap_or_else(|| "unavailable".to_owned());
-        let hostname =
-            read_trimmed("/proc/sys/kernel/hostname").unwrap_or_else(|| "unavailable".to_owned());
-        let machine_id = read_trimmed("/etc/machine-id").filter(|value| !value.is_empty());
+        let kernel_version = kernel_version();
+        let hostname = hostname();
+        let machine_id = machine_id();
         Ok(MachineProfile {
             product_name: PRODUCT_NAME,
             engine_name: ENGINE_NAME,
@@ -171,32 +169,42 @@ impl StoredProfile {
             value(name)
                 .ok_or_else(|| Error::profile(format!("machine profile field '{name}' is missing")))
         };
-        if required("format")? != "tixsec-profile-v1" {
-            return Err(Error::profile("unsupported machine profile format"));
+        let format = required("format")?;
+        if format != "tixsec-profile-v1" {
+            return Err(Error::profile(format!(
+                "unsupported machine profile format '{format}' (expected 'tixsec-profile-v1')"
+            )));
         }
-        if required("product_name")? != PRODUCT_NAME {
-            return Err(Error::profile("machine profile product name is invalid"));
+        let product_name = required("product_name")?;
+        if product_name != PRODUCT_NAME {
+            return Err(Error::profile(format!(
+                "machine profile product name '{product_name}' does not match '{PRODUCT_NAME}'"
+            )));
         }
-        if required("engine_name")? != ENGINE_NAME {
+        let engine_name = required("engine_name")?;
+        if engine_name != ENGINE_NAME {
+            return Err(Error::profile(format!(
+                "machine profile engine name '{engine_name}' does not match '{ENGINE_NAME}'"
+            )));
+        }
+        let stored_version = required("product_version")?;
+        if stored_version.is_empty() {
             return Err(Error::profile(
-                "machine profile security engine name is invalid",
+                "machine profile product_version cannot be empty",
             ));
         }
-        if required("product_version")? != PRODUCT_VERSION {
-            return Err(Error::profile(
-                "machine profile product version does not match this build",
-            ));
+        let installed = required("installed")?;
+        if installed != "true" {
+            return Err(Error::profile(format!(
+                "stored machine profile is not marked installed (installed = '{installed}')"
+            )));
         }
-        if required("installed")? != "true" {
-            return Err(Error::profile(
-                "stored machine profile is not marked installed",
-            ));
-        }
-        match required("architecture")? {
+        let architecture = required("architecture")?;
+        match architecture {
             "x86_64" | "aarch64" => {}
             other => {
                 return Err(Error::profile(format!(
-                    "unsupported stored architecture '{other}'"
+                    "unsupported stored architecture '{other}' (supported: x86_64, aarch64)"
                 )))
             }
         }
@@ -211,10 +219,11 @@ impl StoredProfile {
         if required("machine_id")? == "" {
             return Err(Error::profile("machine identifier cannot be empty"));
         }
+        let created = required("profile_created_unix")?;
         Ok(StoredProfile {
-            profile_created_unix: required("profile_created_unix")?
-                .parse()
-                .map_err(|_| Error::profile("stored profile timestamp is invalid"))?,
+            profile_created_unix: created.parse().map_err(|_| {
+                Error::profile(format!("stored profile timestamp '{created}' is invalid"))
+            })?,
         })
     }
 }
@@ -233,11 +242,54 @@ fn key_from_os_release(text: &str, key: &str) -> Option<String> {
 }
 
 fn operating_system_name() -> String {
-    let family = std::env::consts::OS;
-    if family == "linux" {
-        "Linux".to_owned()
-    } else {
-        family.to_owned()
+    match std::env::consts::OS {
+        "linux" => "Linux".to_owned(),
+        "windows" => "Windows".to_owned(),
+        "macos" => "macOS".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn kernel_version() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        read_trimmed("/proc/sys/kernel/osrelease").unwrap_or_else(|| "unavailable".to_owned())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "unavailable".to_owned()
+    }
+}
+
+fn hostname() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        return read_trimmed("/proc/sys/kernel/hostname")
+            .unwrap_or_else(|| "unavailable".to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return crate::platform::macos::hostname().unwrap_or_else(|| "unavailable".to_owned());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return crate::platform::windows::computer_name()
+            .unwrap_or_else(|| "unavailable".to_owned());
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        "unavailable".to_owned()
+    }
+}
+
+fn machine_id() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        read_trimmed("/etc/machine-id").filter(|value| !value.is_empty())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
     }
 }
 
@@ -299,4 +351,74 @@ fn enforcement_capabilities() -> Vec<Capability> {
         phase: 0,
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_profile_path(label: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-profile-test-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).expect("test profile directory must be created");
+        root.join("machine.profile")
+    }
+
+    fn legacy_profile(version: &str) -> String {
+        format!(
+            "format = tixsec-profile-v1\nproduct_name = {PRODUCT_NAME}\nengine_name = {ENGINE_NAME}\nproduct_version = {version}\noperating_system = Linux\noperating_system_version = Test OS\nkernel_version = test-kernel\narchitecture = x86_64\nhostname = test-host\nmachine_id = test-machine-id\nprofile_created_unix = 1797530239\ninstalled = true\n"
+        )
+    }
+
+    #[test]
+    fn previous_version_profile_migrates_and_preserves_creation_time() {
+        let path = temp_profile_path("migrate");
+        fs::write(&path, legacy_profile("0.1.0")).expect("legacy profile must be written");
+        let profile = MachineProfile::initialize(&path).expect("legacy profile must migrate");
+        assert_eq!(profile.profile_created_unix, 1_797_530_239);
+        let rendered = fs::read_to_string(&path).expect("migrated profile must exist");
+        assert!(rendered.contains(&format!("product_version = {PRODUCT_VERSION}")));
+        let loaded = MachineProfile::load(&path).expect("migrated profile must load");
+        assert_eq!(loaded.profile_created_unix, 1_797_530_239);
+        let _ = fs::remove_dir_all(path.parent().expect("profile parent"));
+    }
+
+    #[test]
+    fn profile_load_accepts_a_previous_product_version() {
+        let path = temp_profile_path("load-legacy");
+        fs::write(&path, legacy_profile("0.0.9")).expect("legacy profile must be written");
+        let loaded = MachineProfile::load(&path).expect("previous version must remain readable");
+        assert_eq!(loaded.product_version, PRODUCT_VERSION);
+        let _ = fs::remove_dir_all(path.parent().expect("profile parent"));
+    }
+
+    #[test]
+    fn profile_rejects_wrong_product_with_exact_values() {
+        let path = temp_profile_path("wrong-product");
+        let text = legacy_profile("0.1.0").replace(PRODUCT_NAME, "OTHER");
+        fs::write(&path, text).expect("invalid profile must be written");
+        let error = MachineProfile::load(&path).expect_err("wrong product must be rejected");
+        let message = error.to_string();
+        assert!(message.contains("product name 'OTHER'"));
+        assert!(message.contains(&format!("does not match '{PRODUCT_NAME}'")));
+        let _ = fs::remove_dir_all(path.parent().expect("profile parent"));
+    }
+
+    #[test]
+    fn profile_rejects_empty_product_version_with_exact_field() {
+        let path = temp_profile_path("empty-version");
+        fs::write(&path, legacy_profile("")).expect("invalid profile must be written");
+        let error = MachineProfile::load(&path).expect_err("empty version must be rejected");
+        assert!(error
+            .to_string()
+            .contains("product_version cannot be empty"));
+        let _ = fs::remove_dir_all(path.parent().expect("profile parent"));
+    }
 }

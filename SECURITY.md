@@ -15,7 +15,8 @@ evidence handling run on the protected computer.
 - CLI binary `/usr/local/bin/tixsec`: `0755`, owned by `root:root`.
 - Compatibility command link `/usr/bin/tixsec`: symbolic link to `/usr/local/bin/tixsec` so
   `tixsec` and `sudo tixsec` resolve consistently.
-- Systemd unit `/etc/systemd/system/tixsec-sentinel.service`: owned by `root:root`.
+- Platform service definitions (Linux systemd, Windows SCM, macOS launchd): owned by the
+  system/administrator and not writable by unprivileged users.
 - Process enforcement: permitted only for root or the process owner, with explicit
   confirmation and kernel identity verification.
 

@@ -11,7 +11,7 @@ TIXSEC does not require registration, cloud services, external databases, or ext
 - Service binary `/usr/local/sbin/tixsec`: `0750`, owned by `root:root`
 - CLI binary `/usr/local/bin/tixsec`: `0755`, owned by `root:root`
 - Compatibility link `/usr/bin/tixsec`: symbolic link to `/usr/local/bin/tixsec`
-- Systemd unit: owned by `root:root`
+- Platform service definitions (Linux systemd, Windows SCM, macOS launchd): system/administrator-owned
 - Process enforcement: root or process owner
 
 ## Evidence integrity

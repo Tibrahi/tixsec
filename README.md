@@ -7,7 +7,7 @@ background engine named **SENTINEL**. It is local-first, deterministic, and evid
 
 ### What TIXSEC does
 
-- Continuously observes Linux processes, network activity, protected files, and
+- Continuously observes system processes, network activity, protected files, and
   authentication events.
 - Persists events with SHA-256 integrity and a hash-linked evidence chain.
 - Evaluates deterministic detection rules and reconstructs incidents from evidence.
@@ -18,9 +18,9 @@ background engine named **SENTINEL**. It is local-first, deterministic, and evid
 
 ### Current status
 
-- **Complete:** native Rust foundation, SENTINEL engine, Linux collectors, evidence chain,
+- **Complete:** native Rust foundation, SENTINEL engine, native platform collectors, evidence chain,
   deterministic detection and correlation, incident lifecycle, reversible containment,
-  systemd service integration, terminal administration, self-tests, packaging, and
+  native service integration, terminal administration, self-tests, packaging, and
   responsive native dashboard.
 - **Dashboard:** responsive native X11 dashboard with DPI-aware layout, live resize,
   scrolling, Overview, History, Incidents, Profile, and Settings pages, plus a consistent
@@ -31,8 +31,9 @@ background engine named **SENTINEL**. It is local-first, deterministic, and evid
   logind lifecycle signals, file/startup/network baselines, malicious-file indicators,
   attempt analysis, privilege-change monitoring, passive network discovery, and reversible
   network blocking.
-- **Cross-platform foundation:** Linux is the primary runtime; Windows and macOS platform
-  modules and installers are compile-verified and remain under runtime validation.
+- **Platforms:** native Rust targets Linux, Windows, and macOS. Platform modules, service
+  definitions, and installers are included for all three; Linux systemd integration is the
+  most complete runtime, while Windows and macOS runtime validation remains on the roadmap.
 
 ### Non-negotiable constraints
 
@@ -40,15 +41,16 @@ background engine named **SENTINEL**. It is local-first, deterministic, and evid
 - No third-party Rust crates are used.
 - No external database, cloud service, account system, AI/ML, or external security product
   is required.
-- Systemd integration uses a native D-Bus client implemented with standard-library Unix
-  sockets; no service-helper command is invoked.
+- Linux systemd integration uses a native D-Bus client implemented with standard-library
+  Unix sockets; no service-helper command is invoked.
 - Roboto and Font Awesome assets are embedded locally.
 
 ### Known limitations
 
 - Protection reports `DEGRADED` until every mandatory gate passes.
 - Monitoring is snapshot-based where the kernel exposes snapshots rather than event streams.
-- Windows and macOS collector and GUI runtime validation remain pending.
+- Windows and macOS collector and GUI runtime validation remain pending; platform modules
+  and installers are present and compile-checked.
 - A local evidence hash chain cannot defend against an unrestricted root attacker rewriting
   all local artifacts.
 
@@ -58,12 +60,12 @@ See [Known limitations](docs/known-limitations.md) and [Capability assessment](d
 
 ### Requirements
 
-- Linux x86_64 or aarch64
-- `curl` or `wget`
-- `sudo` or root privileges for system-wide installation
+- Linux, Windows, or macOS
+- `curl` or `wget` on Linux/macOS, or PowerShell on Windows
+- `sudo`, root, or administrator privileges for system-wide installation
 - Rust only when building from source
 
-### One-command install
+### One-command install (Linux)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec
@@ -73,7 +75,7 @@ The installer downloads the latest published release archive, verifies its SHA-2
 checksum, extracts `tixsec` safely with `--no-same-owner`, checks that the binary runs, and
 installs the service and command system-wide.
 
-The installer writes:
+On Linux, the installer writes:
 
 - `/usr/local/sbin/tixsec` — service binary
 - `/usr/local/bin/tixsec` — CLI binary
@@ -87,6 +89,22 @@ After installation, refresh the shell command cache if needed:
 hash -r
 tixsec status
 ```
+
+### Platform installers
+
+macOS (built binary or release binary path):
+
+```bash
+sudo ./scripts/install-macos.sh /path/to/tixsec
+```
+
+Windows (elevated PowerShell):
+
+```powershell
+.\scripts\install-windows.ps1
+```
+
+You can pass a binary path with `TIXSEC_BINARY` on both platforms.
 
 ### Install from a saved archive
 
@@ -132,20 +150,25 @@ tixsec update --check   # check for a newer published release
 sudo /usr/local/bin/tixsec update
 ```
 
-`tixsec update` downloads the release archive with `curl` or `wget`, verifies SHA-256,
-extracts the binary with the built-in USTAR reader, compares versions, installs, and
-restarts the systemd service while preserving configuration and state. Set
-`TIXSEC_UPDATE_URL` for a custom release mirror.
+On Linux, `tixsec update` downloads the release archive with `curl` or `wget`, verifies
+SHA-256, extracts the binary with the built-in USTAR reader, compares versions, installs,
+and restarts the systemd service while preserving configuration and state. On platforms
+without automatic update support, TIXSEC reports the exact platform limitation and directs
+you to the published release. Set `TIXSEC_UPDATE_URL` for a custom release mirror.
 
 ### Uninstall
+
+Linux:
 
 ```bash
 sudo /usr/local/bin/tixsec uninstall
 ```
 
 This stops and removes the systemd unit, installed binaries, compatibility link, system
-state, and the invoking user's local TIXSEC launcher/state. If `sudo tixsec` cannot find the
-command because of sudo's secure PATH, use the absolute path shown above.
+state, and the invoking user's local TIXSEC launcher/state. On Windows, use the service
+removal path from the elevated installer; on macOS, remove the launchd service and installed
+binary. If `sudo tixsec` cannot find the command because of sudo's secure PATH, use the
+absolute path shown above.
 
 ### Publish a release
 

@@ -55,9 +55,19 @@ pub struct PackageReport {
 
 pub fn default_package_path() -> PathBuf {
     PathBuf::from(format!(
-        "tixsec-{PRODUCT_VERSION}-linux-{}.tar",
+        "tixsec-{PRODUCT_VERSION}-{}-{}.tar",
+        platform_release_name(),
         std::env::consts::ARCH
     ))
+}
+
+fn platform_release_name() -> &'static str {
+    match std::env::consts::OS {
+        "linux" => "linux",
+        "windows" => "windows",
+        "macos" => "macos",
+        other => other,
+    }
 }
 
 pub fn create_package(destination: &Path) -> Result<PackageReport> {
@@ -189,7 +199,7 @@ pub fn release_asset_name() -> Result<String> {
             )))
         }
     };
-    Ok(format!("tixsec-linux-{arch}.tar"))
+    Ok(format!("tixsec-{}-{arch}.tar", platform_release_name()))
 }
 
 pub fn parse_checksum_file(text: &str) -> Result<String> {
@@ -377,9 +387,11 @@ pub fn update_tixsec(check_only: bool, force: bool) -> Result<UpdateReport> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (check_only, force);
-        Err(Error::lifecycle(
-            "automatic update is implemented for the Linux installation; download the latest release manually on this platform",
-        ))
+        Err(Error::lifecycle(format!(
+            "automatic update is not implemented for {} in this build; download the latest release manually from {}",
+            crate::platform::platform_name(),
+            RELEASE_BASE_URL
+        )))
     }
     #[cfg(target_os = "linux")]
     {

@@ -193,7 +193,7 @@ fn tampered_machine_profile_is_rejected() {
         .expect("TIXSEC binary must execute");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("machine profile product name is invalid"));
+    assert!(stderr.contains("machine profile product name 'NotTIXSEC' does not match 'TIXSEC'"));
 }
 
 #[test]

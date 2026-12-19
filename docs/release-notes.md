@@ -1,3 +1,20 @@
+# TIXSEC 0.1.2 Release Notes
+
+## Upgrade and cross-platform fixes
+
+- Machine profiles are now migrated across versions instead of rejecting an existing
+  profile when `product_version` differs from the running binary. Installation and status
+  preserve `profile_created_unix` while rewriting the profile for the current version.
+- Profile validation errors now include the exact stored value and expected value for
+  format, product name, engine name, installation state, architecture, and timestamps.
+- Platform naming and update errors are no longer hardcoded to Linux. Unsupported update
+  platforms report the exact platform name and release URL, and the shell installer reports
+  the correct platform installer for macOS and Windows.
+- The release packaging script derives the platform asset name from the host OS instead of
+  hardcoding `linux`.
+- The installer verifies that `/usr/local/bin/tixsec` exists after installation and reports
+  the exact missing-command cause if it does not.
+
 # TIXSEC 0.1.1 Release Notes
 
 ## Installer and production hardening
