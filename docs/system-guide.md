@@ -198,6 +198,41 @@ Interactive menu for the three tests above:
 tixsec test
 ```
 
+## Protected workspace
+
+Create a protected folder under the invoking user's `TixSec` folder:
+
+```bash
+sudo /usr/local/bin/tixsec mkdir finance
+```
+
+Delete it only after exact confirmation and one device-owner authentication:
+
+```bash
+sudo /usr/local/bin/tixsec del dir finance
+```
+
+You must type:
+
+```text
+delete folder finance
+```
+
+Then enter the device owner's native operating-system password when prompted. The command does
+not offer a retry loop; a wrong phrase or password fails immediately.
+
+If deletion fails, TIXSEC restores the folder, configuration, baseline, and registry. A dashboard
+popup reports the exact operating-system cause and the unlock command. Close the application
+using the folder, then run:
+
+```bash
+sudo /usr/local/bin/tixsec unlock dir finance
+```
+
+The unlock command also requires device-owner authentication. It clears TIXSEC's deletion lock;
+it does not force-close applications or break an operating-system file lock. Retry `del dir`
+after the lock is cleared.
+
 ## Native graphical dashboard
 
 Open it with:

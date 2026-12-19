@@ -393,6 +393,7 @@ struct X11Connection {
     page: Page,
     selected_event: usize,
     selected_incident: usize,
+    dismissed_folder_lock: Option<String>,
     scroll: i32,
     layout: Layout,
     window_width: i32,
@@ -468,6 +469,7 @@ impl X11Connection {
             page: Page::Overview,
             selected_event: 0,
             selected_incident: 0,
+            dismissed_folder_lock: None,
             scroll: 0,
             layout: Layout::new(MIN_WIDTH, MIN_HEIGHT, 1.0),
             window_width: DEFAULT_WIDTH,
@@ -517,6 +519,14 @@ impl X11Connection {
         loop {
             if last_data_refresh.elapsed() >= data_refresh_interval() {
                 self.snapshot = DashboardSnapshot::refresh(&self.snapshot);
+                if !self
+                    .snapshot
+                    .folder_locks
+                    .iter()
+                    .any(|lock| self.dismissed_folder_lock.as_deref() == Some(lock.path.as_str()))
+                {
+                    self.dismissed_folder_lock = None;
+                }
                 self.clamp_selection();
                 self.clamp_scroll();
                 self.redraw_all()?;
@@ -551,6 +561,10 @@ impl X11Connection {
                             let keycode = message[1];
                             if keycode == 9 || keycode == 24 {
                                 break;
+                            }
+                            if self.dismiss_folder_lock() {
+                                self.redraw_all()?;
+                                continue;
                             }
                             if let Some(page) = Page::from_keycode(keycode) {
                                 self.page = page;
@@ -619,6 +633,10 @@ impl X11Connection {
     }
 
     fn handle_click(&mut self, x: i32, y: i32) -> Result<()> {
+        if self.dismiss_folder_lock() {
+            self.redraw_all()?;
+            return Ok(());
+        }
         if self.layout.theme_button_rect().contains(x, y) {
             self.toggle_theme()?;
             return Ok(());
@@ -762,6 +780,19 @@ impl X11Connection {
         self.redraw_all()
     }
 
+    fn dismiss_folder_lock(&mut self) -> bool {
+        let Some(lock) = self
+            .snapshot
+            .folder_locks
+            .iter()
+            .find(|lock| self.dismissed_folder_lock.as_deref() != Some(lock.path.as_str()))
+        else {
+            return false;
+        };
+        self.dismissed_folder_lock = Some(lock.path.clone());
+        true
+    }
+
     fn toggle_machine_id(&mut self) -> Result<()> {
         self.show_machine_id = !self.show_machine_id;
         if let Some(path) = self.privacy_path.as_deref() {
@@ -773,6 +804,11 @@ impl X11Connection {
     fn redraw_all(&mut self) -> Result<()> {
         let frame = self.logo.frame_at(self.logo_started.elapsed().as_millis());
         self.last_logo_frame = frame;
+        let folder_lock = self
+            .snapshot
+            .folder_locks
+            .iter()
+            .find(|lock| self.dismissed_folder_lock.as_deref() != Some(lock.path.as_str()));
         render_dashboard(
             &mut self.canvas,
             &self.atlas,
@@ -786,6 +822,7 @@ impl X11Connection {
             self.selected_event,
             self.selected_incident,
             self.scroll,
+            folder_lock,
             &self.layout,
         );
         let width = self.canvas.width();

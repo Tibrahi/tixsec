@@ -245,6 +245,23 @@ tixsec operator verify                 # verify operator through native OS auth
 tixsec platform                        # platform and capability status
 ```
 
+### Protected workspace
+
+```bash
+sudo /usr/local/bin/tixsec mkdir finance
+sudo /usr/local/bin/tixsec del dir finance
+sudo /usr/local/bin/tixsec unlock dir finance
+```
+
+Creation reports the same delete and unlock commands for the installed environment. Deletion
+asks you to type exactly `delete folder finance`, then asks once for the device owner's native
+operating-system password. A mismatch fails immediately.
+
+If the operating system cannot delete the folder, TIXSEC restores the folder and its protection
+records, marks it locked, and shows a dashboard popup with the exact cause and unlock command.
+After closing the application using the folder, run the authenticated `unlock dir` command and
+retry deletion. TIXSEC does not force-close applications or break operating-system file locks.
+
 ### Advanced commands
 
 ```bash

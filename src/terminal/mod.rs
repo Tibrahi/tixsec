@@ -34,7 +34,7 @@ use crate::core::release::{create_package, default_package_path};
 use crate::core::sentinel::{SentinelEngine, SentinelSupervisor};
 #[cfg(target_os = "linux")]
 use crate::core::service::ServiceManager;
-use crate::core::storage::current_effective_uid;
+use crate::core::storage::{current_effective_uid, SYSTEM_STATE_ROOT};
 use crate::core::subsystem::SubsystemState;
 use std::io::Write;
 use std::path::Path;
@@ -71,8 +71,13 @@ Everyday use:
   tixsec protect backup verify [name]
   tixsec protect scan <path>
   tixsec protect gates      Detailed ACTIVE/DEGRADED gate report
-  tixsec mkdir <name>       Create a protected folder under TixSec control
+  sudo /usr/local/bin/tixsec mkdir <name>
+                            Create a protected system-wide folder (local: tixsec mkdir <name>)
   tixsec mkfile <name>      Create a protected file under TixSec control
+  sudo /usr/local/bin/tixsec del dir <name>
+                            Delete a TIXSEC-created folder after exact confirmation and owner authentication
+  sudo /usr/local/bin/tixsec unlock dir <name>
+                            Clear a TIXSEC folder lock after owner authentication
   sudo tixsec reset --yes   Clear events, evidence, incidents, and attempts
   tixsec platform           Platform and native capability status
   tixsec monitor            Monitoring status and gaps
@@ -507,15 +512,31 @@ pub fn run(arguments: &[String]) -> Result<u8> {
             0
         }
         "mkdir" if arguments.len() == 2 => {
-            let mut application = Application::new()?;
-            application.ensure_required_files()?;
-            let path =
-                protected_workspace::create_protected_folder(application.paths(), &arguments[1])?;
-            println!(
-                "Protected folder created, baselined, and monitored: {}",
-                path.display()
-            );
-            println!("Any file or folder created inside it is flagged by TIXSEC.");
+            create_protected_folder_command(&arguments[1])?;
+            0
+        }
+        "mkdir" if arguments.len() == 3 && matches!(arguments[1].as_str(), "name" | "folder") => {
+            create_protected_folder_command(&arguments[2])?;
+            0
+        }
+        "del"
+            if (3..=5).contains(&arguments.len())
+                && arguments[1] == "dir"
+                && arguments[2..arguments.len() - 1]
+                    .iter()
+                    .all(|value| matches!(value.as_str(), "name" | "folder")) =>
+        {
+            delete_protected_folder_command(&arguments[arguments.len() - 1])?;
+            0
+        }
+        "unlock"
+            if (3..=5).contains(&arguments.len())
+                && arguments[1] == "dir"
+                && arguments[2..arguments.len() - 1]
+                    .iter()
+                    .all(|value| matches!(value.as_str(), "name" | "folder")) =>
+        {
+            unlock_protected_folder_command(&arguments[arguments.len() - 1])?;
             0
         }
         "mkfile" if arguments.len() == 2 => {
@@ -2300,6 +2321,80 @@ fn print_activity(count: usize) -> Result<()> {
     Ok(())
 }
 
+fn create_protected_folder_command(name: &str) -> Result<()> {
+    let mut application = Application::new()?;
+    application.ensure_required_files()?;
+    let path = protected_workspace::create_protected_folder(application.paths(), name)?;
+    println!(
+        "Protected folder created, baselined, and monitored: {}",
+        path.display()
+    );
+    println!("Any file or folder created inside it is flagged by TIXSEC.");
+    let command = if Path::new("/usr/local/bin/tixsec").exists() {
+        "sudo /usr/local/bin/tixsec"
+    } else {
+        "tixsec"
+    };
+    println!("Delete later with: {command} del dir {name}");
+    println!("If deletion is locked, run: {command} unlock dir {name}");
+    Ok(())
+}
+
+fn confirm_and_authenticate_folder_deletion(name: &str) -> Result<()> {
+    print!("Type 'delete folder {name}' to confirm deletion: ");
+    let _ = std::io::stdout().flush();
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|error| Error::io("failed to read deletion confirmation", error))?;
+    if !deletion_confirmation_matches(name, &confirmation) {
+        return Err(Error::permission(
+            "deletion confirmation did not match the required phrase",
+        ));
+    }
+    operator_auth::verify_device_owner()?;
+    Ok(())
+}
+
+fn deletion_confirmation_matches(name: &str, confirmation: &str) -> bool {
+    let expected = format!("delete folder {}", name.trim());
+    confirmation.trim().eq_ignore_ascii_case(&expected)
+}
+
+fn delete_protected_folder_command(name: &str) -> Result<()> {
+    let application = Application::new()?;
+    let paths = application.paths().clone();
+    if paths.root == Path::new(SYSTEM_STATE_ROOT) && current_effective_uid()? != Some(0) {
+        return Err(Error::permission(format!(
+            "TIXSEC is installed system-wide; run 'sudo /usr/local/bin/tixsec del dir {name}'"
+        )));
+    }
+    confirm_and_authenticate_folder_deletion(name)?;
+    let path = protected_workspace::delete_protected_folder(&paths, name)?;
+    println!(
+        "Protected folder deleted and removed from monitoring: {}",
+        path.display()
+    );
+    Ok(())
+}
+
+fn unlock_protected_folder_command(name: &str) -> Result<()> {
+    let application = Application::new()?;
+    let paths = application.paths().clone();
+    if paths.root == Path::new(SYSTEM_STATE_ROOT) && current_effective_uid()? != Some(0) {
+        return Err(Error::permission(format!(
+            "TIXSEC is installed system-wide; run 'sudo /usr/local/bin/tixsec unlock dir {name}'"
+        )));
+    }
+    operator_auth::verify_device_owner()?;
+    let path = protected_workspace::unlock_protected_folder(&paths, name)?;
+    println!(
+        "TIXSEC folder lock cleared for {}. Close any application still using it, then retry 'del dir'.",
+        path.display()
+    );
+    Ok(())
+}
+
 fn print_history(count: usize) -> Result<()> {
     let application = Application::new()?;
     let store = EventStore::open_query(&application.paths().events);
@@ -3079,6 +3174,28 @@ fn print_config(config: &Config) {
     println!(
         "Note: protection state is computed from mandatory gates (run 'tixsec protect gates')."
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deletion_confirmation_matches;
+
+    #[test]
+    fn deletion_requires_the_exact_folder_phrase() {
+        assert!(deletion_confirmation_matches(
+            "finance",
+            "delete folder finance"
+        ));
+        assert!(deletion_confirmation_matches(
+            "finance",
+            "delete Folder finance"
+        ));
+        assert!(!deletion_confirmation_matches(
+            "finance",
+            "delete file finance"
+        ));
+        assert!(!deletion_confirmation_matches("finance", "delete folder"));
+    }
 }
 
 fn print_capability(name: &str, implemented: bool, _phase: u8) {

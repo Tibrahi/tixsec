@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tixsec");
@@ -120,6 +120,8 @@ fn help_reports_unimplemented_future_capabilities() {
             "tixsec gui",
             "tixsec dashboard",
             "opens the native graphical dashboard",
+            "del dir <name>",
+            "unlock dir <name>",
         ],
     );
 }
@@ -986,6 +988,71 @@ fn real_process_lifecycle_changes_are_persisted_with_stable_identity() {
         &["activity", "10"],
         &["Recent activity:", "Process started", "/bin/sleep"],
     );
+}
+
+#[test]
+fn protected_folder_delete_requires_confirmation_and_owner_authentication() {
+    let state = TemporaryState::new("protected-delete");
+    assert_success(&state, &["init"], &["TIXSEC foundation initialized."]);
+    let workspace = state.path.join("workspace");
+    let create = state
+        .command(&["mkdir", "finance"])
+        .env("TIXSEC_PROTECTED_DIR", &workspace)
+        .output()
+        .expect("mkdir command must execute");
+    assert!(
+        create.status.success(),
+        "mkdir failed: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let create_stdout = String::from_utf8_lossy(&create.stdout);
+    assert!(create_stdout.contains("del dir finance"));
+    assert!(create_stdout.contains("unlock dir finance"));
+    let folder = workspace.join("finance");
+    assert!(folder.is_dir());
+
+    let mut wrong_confirmation = state
+        .command(&["del", "dir", "finance"])
+        .env("TIXSEC_PROTECTED_DIR", &workspace)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("delete command must start");
+    wrong_confirmation
+        .stdin
+        .take()
+        .expect("delete command stdin must be available")
+        .write_all(b"delete file finance\n")
+        .expect("test must write wrong confirmation");
+    let wrong = wrong_confirmation
+        .wait_with_output()
+        .expect("delete command must finish");
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("confirmation did not match"));
+    assert!(folder.is_dir());
+
+    let mut no_tty_authentication = state
+        .command(&["del", "dir", "finance"])
+        .env("TIXSEC_PROTECTED_DIR", &workspace)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("delete command must start");
+    no_tty_authentication
+        .stdin
+        .take()
+        .expect("delete command stdin must be available")
+        .write_all(b"delete folder finance\n")
+        .expect("test must write correct confirmation");
+    let unauthenticated = no_tty_authentication
+        .wait_with_output()
+        .expect("delete command must finish");
+    assert!(!unauthenticated.status.success());
+    assert!(String::from_utf8_lossy(&unauthenticated.stderr)
+        .contains("requires an interactive terminal"));
+    assert!(folder.is_dir());
 }
 
 #[test]

@@ -1,3 +1,20 @@
+# TIXSEC 0.1.10 Release Notes
+
+## Authenticated protected-folder deletion
+
+- `tixsec mkdir` now records a registry of TIXSEC-created folders. Only those folders can be
+  removed with `tixsec del dir <name>`; arbitrary protected baselines are refused.
+- Folder deletion requires the exact confirmation phrase `delete folder <name>`, followed by
+  one native device-owner credential verification. A wrong phrase or password fails immediately
+  with no retry loop.
+- Deletion is transactional: the folder is staged, monitoring records are updated, and any
+  failure restores the folder, configuration, baseline, and registry.
+- If the operating system reports the folder busy, TIXSEC records a deletion lock and raises a
+  dashboard popup with the exact cause and unlock command. `tixsec unlock dir <name>` clears
+  that lock only after device-owner authentication.
+- TIXSEC does not force-close applications or break operating-system file locks. Close the
+  application using the folder, clear the TIXSEC lock, then retry deletion.
+
 # TIXSEC 0.1.9 Release Notes
 
 ## Visible terminal process activity

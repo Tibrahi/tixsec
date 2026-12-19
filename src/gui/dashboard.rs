@@ -9,6 +9,7 @@ use crate::core::humanize::{
 use crate::core::incident::IncidentStore;
 use crate::core::lifecycle::Application;
 use crate::core::profile::{AdministratorProfile, MachineProfile};
+use crate::core::protected_workspace;
 use crate::core::storage::write_private_atomic;
 use crate::gui::canvas::Canvas;
 use crate::gui::font::FontAtlas;
@@ -1047,6 +1048,12 @@ pub struct CollectorSummary {
 }
 
 #[derive(Clone, Debug)]
+pub struct FolderLockSummary {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct DashboardSnapshot {
     pub protection: String,
     pub gate_summary: Option<String>,
@@ -1071,6 +1078,7 @@ pub struct DashboardSnapshot {
     pub config: Option<Config>,
     pub machine_profile: Option<MachineProfile>,
     pub administrator_profile: Option<AdministratorProfile>,
+    pub folder_locks: Vec<FolderLockSummary>,
     pub error: Option<String>,
 }
 
@@ -1093,6 +1101,14 @@ impl DashboardSnapshot {
         let config = Config::load(&application.paths().config).ok();
         let machine_profile = MachineProfile::load(&application.paths().profile).ok();
         let administrator_profile = application.administrator_profile().ok();
+        let folder_locks = protected_workspace::list_protected_folder_locks(application.paths())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(path, reason)| FolderLockSummary {
+                path: path.display().to_string(),
+                reason,
+            })
+            .collect::<Vec<_>>();
         let test_paths = active_test_paths(application.paths());
         let test_session_active = test_paths.is_some();
         let status = match application.status() {
@@ -1131,6 +1147,7 @@ impl DashboardSnapshot {
                     config,
                     machine_profile,
                     administrator_profile,
+                    folder_locks,
                     error: Some(error.to_string()),
                 };
             }
@@ -1312,6 +1329,7 @@ impl DashboardSnapshot {
             config,
             machine_profile,
             administrator_profile,
+            folder_locks,
             error: if status.issues.is_empty() {
                 None
             } else {
@@ -1345,6 +1363,7 @@ impl DashboardSnapshot {
             config: None,
             machine_profile: None,
             administrator_profile: None,
+            folder_locks: Vec::new(),
             error: Some(message),
         }
     }
@@ -1499,6 +1518,7 @@ pub fn render_dashboard(
     selected_event: usize,
     selected_incident: usize,
     scroll: i32,
+    folder_lock: Option<&FolderLockSummary>,
     layout: &Layout,
 ) {
     let palette = theme.palette();
@@ -1554,6 +1574,109 @@ pub fn render_dashboard(
     }
     canvas.clear_clip();
     render_footer(canvas, atlas, snapshot, &palette, layout);
+    if let Some(lock) = folder_lock {
+        render_folder_lock_popup(canvas, atlas, icons, lock, &palette, layout);
+    }
+}
+
+fn render_folder_lock_popup(
+    canvas: &mut Canvas,
+    atlas: &FontAtlas,
+    icons: &IconAtlas,
+    lock: &FolderLockSummary,
+    palette: &Palette,
+    layout: &Layout,
+) {
+    canvas.fill_rect_alpha(0, 0, layout.width, layout.height, palette.bg, 188);
+    let popup_width = (layout.width - layout.pad * 4).clamp(360, 680);
+    let popup_height = 282;
+    let x = (layout.width - popup_width) / 2;
+    let y = (layout.height - popup_height) / 2;
+    canvas.blend_rounded_rect(x, y + 8, popup_width, popup_height, 18, palette.shadow, 72);
+    canvas.stroke_rounded_rect(
+        x,
+        y,
+        popup_width,
+        popup_height,
+        18,
+        palette.danger,
+        palette.surface,
+    );
+    let inner_x = x + 26;
+    let inner_w = popup_width - 52;
+    icons.draw(canvas, inner_x, y + 24, 24, Icon::Warning, palette.danger);
+    canvas.draw_text(
+        atlas,
+        inner_x + 34,
+        y + 22,
+        "Protected folder locked",
+        layout.font(20),
+        true,
+        palette.text,
+    );
+    canvas.draw_text(
+        atlas,
+        inner_x,
+        y + 66,
+        &truncate_to_width(atlas, &lock.path, layout.font(14), true, inner_w),
+        layout.font(14),
+        true,
+        palette.text,
+    );
+    let mut line_y = y + 96;
+    let body = format!(
+        "Deletion did not complete, so TIXSEC restored the folder and its protection state. Cause: {}",
+        lock.reason
+    );
+    for line in wrap_text(atlas, &body, layout.font(14), false, inner_w) {
+        canvas.draw_text(
+            atlas,
+            inner_x,
+            line_y,
+            &line,
+            layout.font(14),
+            false,
+            palette.muted,
+        );
+        line_y += 20;
+    }
+    let folder_name = Path::new(&lock.path)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(&lock.path);
+    let command = format!(
+        "Close applications using it, then run: sudo /usr/local/bin/tixsec unlock dir {folder_name}"
+    );
+    for line in wrap_text(atlas, &command, layout.font(14), true, inner_w) {
+        canvas.draw_text(
+            atlas,
+            inner_x,
+            line_y + 6,
+            &line,
+            layout.font(14),
+            true,
+            palette.text,
+        );
+        line_y += 20;
+    }
+    canvas.draw_text(
+        atlas,
+        inner_x,
+        line_y + 6,
+        "SENTINEL keeps the folder monitored while it is locked.",
+        layout.font(14),
+        false,
+        palette.muted,
+    );
+    canvas.draw_text(
+        atlas,
+        inner_x,
+        y + popup_height - 36,
+        "Click or press any key to dismiss",
+        layout.font(12),
+        false,
+        palette.muted,
+    );
 }
 
 pub fn render_logo_region(

@@ -354,6 +354,7 @@ fn paint(hwnd: Hwnd, state: &mut GuiState) {
             state.selected_event,
             state.selected_incident,
             state.scroll,
+            state.snapshot.folder_locks.first(),
             &state.layout,
         );
         state.dirty = false;

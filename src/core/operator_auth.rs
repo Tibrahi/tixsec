@@ -35,6 +35,15 @@ pub fn verify_operator(username: Option<&str>) -> Result<OperatorVerification> {
     }
 }
 
+pub fn verify_device_owner() -> Result<OperatorVerification> {
+    let account = AdministratorProfile::observe()
+        .ok()
+        .and_then(|profile| profile.account_name)
+        .ok_or_else(|| Error::permission("unable to determine the current device-owner account"))?;
+    let password = read_hidden_input(&format!("Device owner password for {account}: "))?;
+    verify_credentials(&account, &password)
+}
+
 pub fn verify_credentials(username: &str, password: &str) -> Result<OperatorVerification> {
     let account = username.trim();
     if account.is_empty() {

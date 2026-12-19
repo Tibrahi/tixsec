@@ -91,6 +91,9 @@ pub fn operation_label(operation: &str) -> String {
         "network_block_removed" => "Network block removed".to_owned(),
         "protected_folder_created" => "Protected folder created".to_owned(),
         "protected_file_created" => "Protected file created".to_owned(),
+        "protected_folder_deleted" => "Protected folder deleted".to_owned(),
+        "protected_folder_unlocked" => "Protected folder unlocked".to_owned(),
+        "protected_folder_delete_locked" => "Protected folder locked".to_owned(),
         other => humanize_identifier(other),
     }
 }
@@ -219,6 +222,7 @@ pub fn rule_label(rule_id: &str) -> String {
         "TIXSEC-NET-007" => "Network configuration changed".to_owned(),
         "TIXSEC-NET-008" => "Network block applied".to_owned(),
         "TIXSEC-PROC-001" => "Process identity changed".to_owned(),
+        "TIXSEC-FOLDER-LOCK-001" => "Protected folder deletion locked".to_owned(),
         other => humanize_identifier(other),
     }
 }
@@ -271,6 +275,9 @@ pub fn rule_reason(rule_id: &str) -> Option<&'static str> {
             "Network interfaces, routes, or DNS configuration changed relative to the baseline.",
         ),
         "TIXSEC-NET-008" => Some("An approved network block was applied and verified."),
+        "TIXSEC-FOLDER-LOCK-001" => Some(
+            "A protected folder could not be deleted safely. TIXSEC restored it and recorded a deletion lock.",
+        ),
         "TIXSEC-PROC-001" => {
             Some("A process ID now belongs to a different running program.")
         }
@@ -337,6 +344,8 @@ pub fn event_title(category: &str, operation: &str, result: &str) -> String {
             "file_change_event_observed" => "File modified".to_owned(),
             "protected_folder_created" => "Protected folder created".to_owned(),
             "protected_file_created" => "Protected file created".to_owned(),
+            "protected_folder_deleted" => "Protected folder deleted".to_owned(),
+            "protected_folder_unlocked" => "Protected folder unlocked".to_owned(),
             _ => "File activity recorded".to_owned(),
         },
         "network_snapshot" | "network_snapshot_absence" => {
@@ -361,7 +370,10 @@ pub fn event_title(category: &str, operation: &str, result: &str) -> String {
             "process_parent_relationship" => "Parent process recorded".to_owned(),
             _ => "Process activity recorded".to_owned(),
         },
-        "detection" => "Security alert raised".to_owned(),
+        "detection" => match operation {
+            "protected_folder_delete_locked" => "Protected folder locked".to_owned(),
+            _ => "Security alert raised".to_owned(),
+        },
         "enforcement" => {
             if operation.contains("containment") {
                 "Process paused by administrator".to_owned()
@@ -417,6 +429,12 @@ pub fn event_description(
             }
             "file_change_event_observed" => format!("{resource} was modified."),
             "file_metadata_changed" => format!("The details of {resource} changed."),
+            "protected_folder_deleted" => format!(
+                "The TIXSEC-created folder {resource} was deleted after owner authentication, and its protection records were removed."
+            ),
+            "protected_folder_unlocked" => format!(
+                "The TIXSEC deletion lock for {resource} was cleared after owner authentication."
+            ),
             _ => format!("File protection recorded activity for {resource}."),
         },
         "network_policy" => format!(
@@ -451,6 +469,14 @@ pub fn event_description(
             } else {
                 format!("The system process list changed. {resource} was observed.")
             }
+        }
+        "detection" if operation == "protected_folder_delete_locked" => {
+            let path = extract_field(original, "path").unwrap_or_else(|| resource.to_owned());
+            let reason = extract_field(original, "reason")
+                .unwrap_or_else(|| "the operating system could not complete deletion".to_owned());
+            format!(
+                "TIXSEC restored the protected folder {path} because deletion failed: {reason}. The folder remains protected and marked locked. Close applications using it, run the owner-authenticated unlock command, then retry deletion."
+            )
         }
         "detection" => {
             let rule = rule_label(resource);

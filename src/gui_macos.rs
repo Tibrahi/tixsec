@@ -236,6 +236,7 @@ unsafe fn present(state: &mut MacState) {
         state.selected_event,
         state.selected_incident,
         state.scroll,
+        state.snapshot.folder_locks.first(),
         &state.layout,
     );
     let width = state.canvas.width();
