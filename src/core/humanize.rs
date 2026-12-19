@@ -298,14 +298,20 @@ pub fn gap_label(gap: &str) -> String {
 }
 
 /// Routine monitoring churn stays in the raw event store and dedicated
-/// network/process views; the main activity feed shows security-relevant events.
+/// network/process views; the main activity feed shows meaningful, observable
+/// state changes that an operator can act on.
 pub fn is_activity_feed_event(category: &str, operation: &str, result: &str) -> bool {
     match category {
         "collector_health" | "correlation" | "network_snapshot" | "network_snapshot_absence" => {
             false
         }
         "network_policy" => result == "policy_denied_observed",
-        "process_lifecycle" => operation == "process_identity_changed",
+        "process_lifecycle" => {
+            matches!(
+                operation,
+                "process_started_observed" | "process_not_observed" | "process_identity_changed"
+            )
+        }
         "file_integrity" => operation != "file_baseline_discovered",
         _ => true,
     }
@@ -348,7 +354,8 @@ pub fn event_title(category: &str, operation: &str, result: &str) -> String {
             }
         }
         "process_lifecycle" => match operation {
-            "process_started_observed" | "process_discovered" => "Process observed".to_owned(),
+            "process_started_observed" => "Process started".to_owned(),
+            "process_discovered" => "Process observed".to_owned(),
             "process_not_observed" => "Process no longer visible".to_owned(),
             "process_identity_changed" => "Process identity changed".to_owned(),
             "process_parent_relationship" => "Parent process recorded".to_owned(),
@@ -435,8 +442,12 @@ pub fn event_description(
                 "A child process and its parent were observed in the same system check.".to_owned()
             } else if operation == "process_identity_changed" {
                 "A process ID now belongs to a different running program.".to_owned()
+            } else if operation == "process_started_observed" {
+                format!(
+                    "A process was observed starting between monitoring checks: {resource}."
+                )
             } else if operation == "process_not_observed" {
-                "A previously observed process is no longer visible.".to_owned()
+                "A previously observed process is no longer visible; absence does not prove termination.".to_owned()
             } else {
                 format!("The system process list changed. {resource} was observed.")
             }
@@ -648,6 +659,31 @@ mod tests {
             "network_policy",
             "network_connection_evaluated",
             "observe"
+        ));
+        assert!(!is_activity_feed_event(
+            "process_lifecycle",
+            "process_discovered",
+            "observed"
+        ));
+        assert!(!is_activity_feed_event(
+            "process_lifecycle",
+            "process_parent_relationship",
+            "observed"
+        ));
+        assert!(is_activity_feed_event(
+            "process_lifecycle",
+            "process_started_observed",
+            "appeared_between_snapshots"
+        ));
+        assert!(is_activity_feed_event(
+            "process_lifecycle",
+            "process_not_observed",
+            "absent_between_snapshots"
+        ));
+        assert!(is_activity_feed_event(
+            "process_lifecycle",
+            "process_identity_changed",
+            "pid_reuse_detected"
         ));
         assert!(is_activity_feed_event(
             "network_policy",

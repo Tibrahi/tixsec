@@ -1,3 +1,18 @@
+# TIXSEC 0.1.9 Release Notes
+
+## Visible terminal process activity
+
+- Process starts and disappearances captured by SENTINEL are now included in the shared
+  activity feed, `tixsec history`, `tixsec activity`, and the graphical dashboard History
+  view instead of being stored but hidden.
+- Started processes use the explicit title **Process started**. Disappearances remain
+  labeled as **Process no longer visible** because snapshot absence is not termination proof.
+- Noisy first-snapshot discovery and parent-relationship records remain available in
+  `tixsec process history` without crowding the main activity feed.
+- TIXSEC records process executable paths and lifecycle observations; it does not record
+  shell command arguments or keystrokes. Short-lived processes can still fall between
+  `/proc` snapshots and remain covered by the reported monitoring gap.
+
 # TIXSEC 0.1.8 Release Notes
 
 ## Recoverable Linux service startup
