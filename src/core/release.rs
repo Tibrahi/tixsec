@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const DOCUMENTS: &[&str] = &[
     "README.md",
+    "SECURITY.md",
     "docs/architecture.md",
     "docs/capability-assessment.md",
     "docs/risk-register.md",

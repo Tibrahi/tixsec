@@ -137,7 +137,8 @@ SLEEP_PID=""
 run enforcement
 
 section "11. Incident lifecycle"
-INCIDENT_ID="$(run incidents | awk '/INC-/{print $1; exit}')"
+INCIDENT_LIST="$(run incidents)"
+INCIDENT_ID="$(printf '%s\n' "$INCIDENT_LIST" | awk '/INC-/{print $1; exit}')"
 [ -n "$INCIDENT_ID" ] || die "expected at least one reconstructed incident"
 run incident show "$INCIDENT_ID"
 run incident investigate "$INCIDENT_ID"

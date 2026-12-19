@@ -83,3 +83,25 @@ sudo /usr/local/bin/tixsec uninstall
 If a stale `~/.local/bin/tixsec` shadows the system command, remove it or run the system
 installer; it removes the user-local launcher after a successful system install. Then run
 `hash -r` in the current shell.
+
+## Saved archive extraction or checksum fails
+
+Use the saved archive directly instead of downloading it again:
+
+```bash
+sudo bash install tixsec /path/to/tixsec-linux-x86_64.tar
+```
+
+The installer verifies the archive hash against `/path/to/tixsec-linux-x86_64.tar.sha256`
+when present, or fetches the published checksum. If the checksum file has a different name,
+set it explicitly:
+
+```bash
+sudo TIXSEC_ARCHIVE=/path/to/tixsec-linux-x86_64.tar \
+  TIXSEC_ARCHIVE_SHA256=/path/to/checksum.sha256 \
+  bash scripts/install-release.sh
+```
+
+Extraction uses `--no-same-owner` and verifies that the archive contains a regular,
+executable `tixsec` binary before installation. If `/tmp` is mounted `noexec`, set
+`TMPDIR=/var/tmp` before running the installer.

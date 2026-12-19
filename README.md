@@ -1,117 +1,188 @@
 # TIXSEC
 
-TIXSEC is a native Rust endpoint-security and forensic platform under phased development.
+TIXSEC is a native Rust endpoint-security and forensic platform with an independent
+background engine named **SENTINEL**. It is local-first, deterministic, and evidence-driven.
 
-Current status:
+## General
 
-- **Phases 0–17 complete:** native Rust foundation, SENTINEL engine, Linux collectors,
-  SHA-256 event store and evidence chain, deterministic rules, correlation, incidents,
-  reversible process containment, systemd service integration, dashboard, terminal
-  administration, self-tests, packaging, and documentation.
-- **Responsive dashboard complete:** `tixsec gui` detects screen size and DPI, opens at a
-  screen-aware size, handles live window resizing (`ConfigureNotify`), scrolls with mouse
-  wheel and arrow keys, and reflows between wide, medium, and compact layouts with
-  professional data visualisation (KPI rings, monitoring health bars, activity donut chart,
-  24-hour activity bars, scrollbars). `tixsec dashboard` and history views adapt to terminal
-  width.
-- **Test-session isolation complete:** `tixsec test login`, `test file`, `test logout`,
-  `test stop`, and `test show` use temporary storage under `runtime/test-session/`; simulated
-  events and incidents never touch production records, and the dashboard shows a simulation
-  banner while a session is active.
-- **Storage hardening complete:** integrity-checked stores for approved file baselines,
-  startup baselines, network configuration baselines, attempt history, recovery checkpoints,
-  backup manifests, and network blocks; retention compaction (`tixsec maintenance compact
-  --yes`) archives pruned events and writes a retention header that keeps evidence
-  verification valid; multi-process event appends are serialised with a native file lock.
-- **Protection domains extended:** deterministic malicious-file inspection and bad-hash list,
-  directory/file baselines and permission/owner/delete/new-executable rules, credential-abuse
-  attempt analysis (changing usernames), privilege-change monitoring, memory and system
-  activity thresholds, startup integrity verification, removable-media/mount monitoring,
-  UDP and traffic-counter network observation, passive network device discovery, network
-  configuration baseline verification, deterministic port-scan/beaconing/traffic-volume
-  rules, and verified reversible network blocking via native netlink blackhole routes.
-- **Evaluation harness complete:** `tixsec test evaluate` runs a deterministic synthetic
-  attack and benign-control suite in isolated temporary storage and reports detection rate,
-  false-positive rate, response accuracy, and resource consumption.
-- **Operator authentication and lifecycle signals complete:** native OS re-authentication
-  via PAM (Linux/macOS) and `LogonUserW` (Windows), gated by `require_operator_auth`;
-  native logind D-Bus monitor for suspend/resume and session lock/unlock with clock-gap
-  fallback; `tixsec operator verify` and `tixsec protect auth on|off`.
-- **Cross-platform foundation compile-verified:** `src/platform` provides platform helpers
-  and a capability registry; Windows (`GetComputerNameW`, `GetUserNameW`,
-  `GlobalMemoryStatusEx`, `LogonUserW`, SCM service install) and macOS (`sysctlbyname`,
-  `libproc`, launchd plist) native modules pass `cargo check` for `x86_64-pc-windows-gnu`,
-  `x86_64-apple-darwin`, and `aarch64-apple-darwin`. Installers: `scripts/install-windows.ps1`
-  and `scripts/install-macos.sh`. `tixsec platform` shows capability status.
-- **Truthful ACTIVE gating:** protection reports `ACTIVE` only when all mandatory gates pass
-  (installation/policies valid, engine running, deployment verified, protection enabled, all
-  four domain collectors operational, evidence chain valid). `tixsec protect gates` shows the
-  exact PASS/FAIL table; otherwise the state is `DEGRADED` with the failing gate reasons.
-  Fresh `tixsec setup` enables protection by default and reaches `ACTIVE` when every mandatory
-  collector is operational. Monitoring limitations (snapshot polling, unreadable files,
-  unavailable privileged sources) remain listed explicitly in `tixsec gaps`.
-- **Dashboard relayout and system deployment complete:** the native Rust GUI now uses a
-  consistent box model across Overview, History, Incidents, Profile, and Settings with no
-  clipped panels at 1366×768, 1024×768, and 800×600; `tixsec test login` hides both username
-  and password input and compares them against local device accounts and the OS credential
-  service; `sudo tixsec install` installs the service binary, `/usr/local/bin/tixsec`
-  command, systemd unit, and readable system state, while `sudo tixsec uninstall` removes
-  the service, binaries, system state, and invoking user's local TIXSEC files.
-- **Still pending:** Windows/macOS collector and native GUI runtime validation on those
-  operating systems, interactive PAM success validation with a real OS password, and
-  privileged systemd/reboot validation on a root host.
+### What TIXSEC does
 
-TIXSEC persists events, evaluates deterministic detection rules, preserves hash-linked
-forensic evidence, supports authorized reversible process containment and network blocking,
-and provides a responsive native X11/XWayland dashboard. Protection state is computed from
-mandatory gates: `ACTIVE` when all pass, otherwise `DEGRADED` with explicit reasons.
+- Continuously observes Linux processes, network activity, protected files, and
+  authentication events.
+- Persists events with SHA-256 integrity and a hash-linked evidence chain.
+- Evaluates deterministic detection rules and reconstructs incidents from evidence.
+- Explains protection state through mandatory gates: `ACTIVE` only when all gates pass;
+  otherwise `DEGRADED` with explicit reasons.
+- Provides reversible process containment and network blocking with explicit approval.
+- Includes a native X11/XWayland dashboard and complete terminal administration.
 
-## Non-negotiable constraints
+### Current status
+
+- **Complete:** native Rust foundation, SENTINEL engine, Linux collectors, evidence chain,
+  deterministic detection and correlation, incident lifecycle, reversible containment,
+  systemd service integration, terminal administration, self-tests, packaging, and
+  responsive native dashboard.
+- **Dashboard:** responsive native X11 dashboard with DPI-aware layout, live resize,
+  scrolling, Overview, History, Incidents, Profile, and Settings pages, plus a consistent
+  box model for card padding, margins, radii, shadows, and panel spacing.
+- **Isolation:** `tixsec test login`, `test file`, `test logout`, `test stop`, and
+  `test show` use isolated runtime storage and never modify production records.
+- **Security controls:** operator re-authentication through native OS authentication,
+  logind lifecycle signals, file/startup/network baselines, malicious-file indicators,
+  attempt analysis, privilege-change monitoring, passive network discovery, and reversible
+  network blocking.
+- **Cross-platform foundation:** Linux is the primary runtime; Windows and macOS platform
+  modules and installers are compile-verified and remain under runtime validation.
+
+### Non-negotiable constraints
 
 - All TIXSEC application logic is implemented in Rust.
 - No third-party Rust crates are used.
-- No external database, security product, cloud service, account system, AI/ML, or external partnership is used.
-- No service-helper command is invoked; systemd integration uses a native D-Bus client implemented with Rust standard-library Unix sockets.
-- Google Fonts Roboto is embedded for native dashboard typography; Font Awesome icons are embedded as a native bitmap atlas.
+- No external database, cloud service, account system, AI/ML, or external security product
+  is required.
+- Systemd integration uses a native D-Bus client implemented with standard-library Unix
+  sockets; no service-helper command is invoked.
+- Roboto and Font Awesome assets are embedded locally.
 
-## Build and test
+### Known limitations
 
-Rust is required only to build from source. The installed binary has no runtime dependency on Rust.
+- Protection reports `DEGRADED` until every mandatory gate passes.
+- Monitoring is snapshot-based where the kernel exposes snapshots rather than event streams.
+- Windows and macOS collector and GUI runtime validation remain pending.
+- A local evidence hash chain cannot defend against an unrestricted root attacker rewriting
+  all local artifacts.
 
-```sh
+See [Known limitations](docs/known-limitations.md) and [Capability assessment](docs/capability-assessment.md).
+
+## Installation
+
+### Requirements
+
+- Linux x86_64 or aarch64
+- `curl` or `wget`
+- `sudo` or root privileges for system-wide installation
+- Rust only when building from source
+
+### One-command install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec
+```
+
+The installer downloads the latest published release archive, verifies its SHA-256
+checksum, extracts `tixsec` safely with `--no-same-owner`, checks that the binary runs, and
+installs the service and command system-wide.
+
+The installer writes:
+
+- `/usr/local/sbin/tixsec` — service binary
+- `/usr/local/bin/tixsec` — CLI binary
+- `/usr/bin/tixsec` — compatibility link so `tixsec` and `sudo tixsec` resolve
+- `/etc/systemd/system/tixsec-sentinel.service` — systemd unit
+- `/var/lib/tixsec` — readable system state
+
+After installation, refresh the shell command cache if needed:
+
+```bash
+hash -r
+tixsec status
+```
+
+### Install from a saved archive
+
+If the release archive was already downloaded, install it without downloading again:
+
+```bash
+sudo bash install tixsec /path/to/tixsec-linux-x86_64.tar
+```
+
+The checksum is read from `/path/to/tixsec-linux-x86_64.tar.sha256` when present, or fetched
+from the configured release base URL. You can also set `TIXSEC_ARCHIVE_SHA256` explicitly.
+
+You can also run the release installer directly:
+
+```bash
+sudo TIXSEC_ARCHIVE=/path/to/tixsec-linux-x86_64.tar bash scripts/install-release.sh
+```
+
+For a prebuilt archive without Rust:
+
+```bash
+./scripts/install-prebuilt.sh /path/to/tixsec-linux-x86_64.tar
+```
+
+When run as root, `install-prebuilt.sh` installs system-wide. When run as a normal user, it
+installs to `~/.local/bin/tixsec` and prints PATH guidance.
+
+### Build from source
+
+```bash
 cargo fmt --check
 cargo test
 cargo build --release
-cargo test -- --ignored   # local Unix socket / systemd-dependent tests where permitted
+./target/release/tixsec install
 ```
 
-To install a prebuilt Linux archive without Rust:
+The `install` command requires root and installs the system service and readable state.
 
-```sh
-./scripts/install-prebuilt.sh /path/to/tixsec-0.1.0-linux-x86_64.tar
-tixsec setup
+### Update
+
+```bash
+tixsec update --check   # check for a newer published release
+sudo /usr/local/bin/tixsec update
 ```
 
-## Simple user commands
+`tixsec update` downloads the release archive with `curl` or `wget`, verifies SHA-256,
+extracts the binary with the built-in USTAR reader, compares versions, installs, and
+restarts the systemd service while preserving configuration and state. Set
+`TIXSEC_UPDATE_URL` for a custom release mirror.
 
-```sh
-tixsec setup        # initialize and start locally
-tixsec gui          # native graphical dashboard
-tixsec dashboard    # clean terminal dashboard
-tixsec history      # detailed plain-language action history
-tixsec activity     # recent activity
-tixsec check        # health and evidence check
+### Uninstall
+
+```bash
+sudo /usr/local/bin/tixsec uninstall
+```
+
+This stops and removes the systemd unit, installed binaries, compatibility link, system
+state, and the invoking user's local TIXSEC launcher/state. If `sudo tixsec` cannot find the
+command because of sudo's secure PATH, use the absolute path shown above.
+
+### Publish a release
+
+```bash
+./scripts/publish-release.sh
+```
+
+When the GitHub CLI (`gh`) is authenticated, the script creates or updates the GitHub release
+`v<version>` with `tixsec-linux-x86_64.tar`, `tixsec-linux-aarch64.tar`, and `.sha256`
+checksum files. Without `gh`, push the commit and a `v<version>` tag; the workflow in
+`.github/workflows/release.yml` builds and publishes the same assets. The workflow also
+supports manual dispatch with a tag input.
+
+The repository and published release assets must be public for unauthenticated install and
+update commands. See [Troubleshooting](docs/troubleshooting.md) for 404, permission, and
+command-resolution fixes.
+
+## Commands
+
+### Everyday commands
+
+```bash
+tixsec setup            # initialize and start locally
+tixsec status           # short protection status
+tixsec gui              # native graphical dashboard
+tixsec dashboard        # clean terminal dashboard
+tixsec activity         # recent security activity
+tixsec check            # health and evidence check
 tixsec start
 tixsec stop
-sudo tixsec install   # install or update TIXSEC system-wide
-sudo tixsec uninstall # remove TIXSEC system-wide
+sudo /usr/local/bin/tixsec install     # install or update system-wide
+sudo /usr/local/bin/tixsec uninstall   # remove system-wide
 ```
 
-`tixsec gui` opens the responsive native X11/XWayland dashboard with Roboto typography, the original animated TIXSEC GIF logo, Font Awesome icons, dark/light themes, live resize support, DPI scaling, scrolling, and Overview, History, Incidents, Profile, and Settings pages. `tixsec dashboard` is the clean terminal view and adapts to terminal width.
+### Protection commands
 
-Additional protection commands:
-
-```sh
+```bash
 tixsec protect                         # protection status, baselines, backups
 tixsec protect baseline add <path>     # approve a file or folder baseline
 tixsec protect baseline verify         # compare files against approved baselines
@@ -119,6 +190,8 @@ tixsec protect scan <path>             # deterministic malicious-file indicators
 tixsec protect startup baseline|verify # startup integrity baseline
 tixsec protect network baseline|verify # network configuration baseline
 tixsec protect backup add|verify       # backup manifest integrity checks
+tixsec protect auth on|off             # require OS auth for sensitive actions
+tixsec protect gates                   # detailed ACTIVE/DEGRADED gate report
 tixsec monitor                         # collector health and monitoring gaps
 tixsec attempts [count]                # sign-in attempt history and patterns
 tixsec logs [count]                    # plain-language security records
@@ -127,58 +200,65 @@ tixsec unblock <ip> --yes
 tixsec network blocks
 tixsec maintenance compact --yes       # safe evidence retention compaction
 tixsec test evaluate                   # deterministic protection evaluation suite
-tixsec test logout | stop | show       # manage the isolated simulation session
-tixsec install                         # elevated native service installation
-tixsec platform                        # platform and native capability status
-tixsec operator verify                 # verify operator via native OS auth
-tixsec protect auth on|off             # require OS auth for sensitive actions
+tixsec test login | file | logout | stop | show
+tixsec operator verify                 # verify operator through native OS auth
+tixsec platform                        # platform and capability status
 ```
 
-For the full feature and command guide, see [Complete system guide](docs/system-guide.md).
+### Advanced commands
 
-## Publish, install, and update releases
-
-Build and publish the current version:
-
-```sh
-./scripts/publish-release.sh
+```bash
+tixsec help
+tixsec version
+tixsec profile
+tixsec config show
+tixsec config validate
+tixsec sentinel start|stop|status
+tixsec events status|verify|tail 10
+tixsec doctor
+tixsec selftest
+tixsec package
+tixsec maintenance
+tixsec collectors
+tixsec gaps
+tixsec alerts 20
+tixsec correlations 20
+tixsec enforcement
+tixsec contain <identity> --yes
+tixsec release <identity> --yes
+tixsec evidence verify
+tixsec evidence export /tmp/tixsec-export
+tixsec evidence check-export /tmp/tixsec-export
+tixsec incidents
+tixsec incident show <id>
+tixsec incident investigate|resolve|close <id>
+tixsec rules
+tixsec rules validate
+tixsec network status
+tixsec network policy show|validate
+tixsec network history 20
+tixsec file history 20
+tixsec process history 20
+tixsec process ancestry <identity>
+tixsec auth history 20
+tixsec auth investigate 3
+tixsec service unit-preview|status
 ```
 
-When the GitHub CLI (`gh`) is authenticated, the script creates/updates the GitHub release
-`v<version>` with stable assets `tixsec-linux-x86_64.tar`, `tixsec-linux-aarch64.tar`, and
-their `.sha256` checksum files. Without `gh`, commit, push, and push a `v<version>` tag — the
-workflow in `.github/workflows/release.yml` builds and publishes the same assets.
+`tixsec sentinel run` is the internal engine entry point used by service integration.
 
-Download and install with one command (public repository, Linux):
+### Local testing and demo
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec
+```bash
+./scripts/test-all-local.sh
 ```
 
-The repository and published release assets must be public for this unauthenticated
-command and for `tixsec update`. If the command returns `404`, see
-[Troubleshooting](docs/troubleshooting.md#one-command-installer-returns-404).
+Runs every locally available feature in an isolated state directory, including auth demo,
+file integrity, process containment, evidence export, incidents, packaging, and optional GUI.
 
-The installer downloads the latest release archive, verifies its SHA-256 checksum, extracts
-the binary, and runs `tixsec install` system-wide.
+For the isolated authentication demo:
 
-Update an installed system:
-
-```sh
-tixsec update --check   # check whether a newer release is published
-sudo tixsec update      # download, verify SHA-256, and install the latest release
-```
-
-`tixsec update` uses the system `curl` or `wget` for HTTPS download (no third-party Rust
-crates), verifies the published SHA-256 checksum, extracts the binary with the built-in
-USTAR reader, compares versions, and restarts the systemd service while preserving
-configuration and state. Set `TIXSEC_UPDATE_URL` to point at a custom release mirror.
-
-## Local authentication demo
-
-For a screen-recording demo that does not log out the current user and does not modify system authentication logs:
-
-```sh
+```bash
 ./scripts/auth-demo.sh clean
 ./scripts/auth-demo.sh start
 ./scripts/auth-demo.sh attack
@@ -188,103 +268,36 @@ For a screen-recording demo that does not log out the current user and does not 
 ./scripts/auth-demo.sh stop
 ```
 
-See [Local authentication demo](docs/local-auth-demo.md) for the full manual flow, safety notes, and cleanup.
+See [Local authentication demo](docs/local-auth-demo.md) for the full safety notes and cleanup.
 
-To run every locally available feature in one isolated state directory, including auth, file integrity, process containment, evidence export, incidents, packaging, and optional GUI:
+## Security
 
-```sh
-./scripts/test-all-local.sh
-```
+TIXSEC is local-only and evidence-driven. See the root [Security Policy](SECURITY.md) and the
+detailed [Security Guide](docs/security.md) for permissions, evidence integrity, enforcement,
+and reporting guidance.
 
-Short local checks:
+Key points:
 
-```sh
-tixsec test system   # check that the installation is working
-tixsec test login    # safe device sign-in test without signing out
-tixsec test file     # protected file create/read/update/delete test
-tixsec test          # choose a test interactively
-```
-
-## Advanced terminal commands
-
-```sh
-./target/release/tixsec help
-./target/release/tixsec version
-./target/release/tixsec init
-./target/release/tixsec status
-./target/release/tixsec profile
-./target/release/tixsec config show
-./target/release/tixsec config validate
-./target/release/tixsec sentinel start
-./target/release/tixsec sentinel stop
-./target/release/tixsec sentinel status
-./target/release/tixsec events status
-./target/release/tixsec events verify
-./target/release/tixsec events tail 10
-./target/release/tixsec doctor
-./target/release/tixsec selftest
-./target/release/tixsec package
-./target/release/tixsec maintenance
-./target/release/tixsec collectors
-./target/release/tixsec gaps
-./target/release/tixsec alerts 20
-./target/release/tixsec correlations 20
-./target/release/tixsec enforcement
-./target/release/tixsec contain <identity> --yes
-./target/release/tixsec release <identity> --yes
-./target/release/tixsec evidence verify
-./target/release/tixsec evidence export /tmp/tixsec-export
-./target/release/tixsec evidence check-export /tmp/tixsec-export
-./target/release/tixsec incidents
-./target/release/tixsec incident show <id>
-./target/release/tixsec rules
-./target/release/tixsec network status
-./target/release/tixsec network policy show
-./target/release/tixsec network policy validate
-./target/release/tixsec network history 20
-./target/release/tixsec file history 20
-./target/release/tixsec process history 20
-./target/release/tixsec process ancestry <identity>
-./target/release/tixsec auth history 20
-./target/release/tixsec auth investigate 3
-./target/release/tixsec service unit-preview
-./target/release/tixsec service status
-sudo ./target/release/tixsec install
-sudo ./target/release/tixsec uninstall
-```
-
-`tixsec sentinel run` is the internal engine entry point used by start/service integration; it is not intended for normal administrative use.
+- Local state is private to its owner; system state is readable for status inspection.
+- Service binary is root-owned and service-only; CLI is world-executable.
+- Events and evidence are SHA-256 protected and verified before export.
+- Enforcement requires explicit approval and verifies process identity before acting.
+- No automatic enforcement is triggered by detections.
 
 ## Documentation
 
-- [Architecture specification](docs/architecture.md)
-- [Technical capability assessment](docs/capability-assessment.md)
-- [Requirement traceability](docs/requirement-traceability.md)
-- [Risk register](docs/risk-register.md)
-- [Implementation plan](docs/implementation-plan.md)
-- [Phase 1 acceptance report](docs/phase-01-report.md)
-- [Phase 2 engineering report](docs/phase-02-report.md)
-- [Phase 3 engineering report](docs/phase-03-report.md)
-- [Phase 4 engineering report](docs/phase-04-report.md)
-- [Phase 5 engineering report](docs/phase-05-report.md)
-- [Process monitoring design](docs/process-monitoring.md)
-- [Phase 6 engineering report](docs/phase-06-report.md)
-- [Phase 7 engineering report](docs/phase-07-report.md)
-- [Phase 8 engineering report](docs/phase-08-report.md)
-- [Phase 9 engineering report](docs/phase-09-report.md)
-- [Phase 10 engineering report](docs/phase-10-report.md)
-- [Phase 11 engineering report](docs/phase-11-report.md)
-- [Phase 12 engineering report](docs/phase-12-report.md)
-- [Phase 13 engineering report](docs/phase-13-report.md)
-- [Phase 14 engineering report](docs/phase-14-report.md)
-- [Phase 15 engineering report](docs/phase-15-report.md)
-- [Phase 16 engineering report](docs/phase-16-report.md)
-- [Phase 17 engineering report](docs/phase-17-report.md)
-- [User guide](docs/user-guide.md)
-- [Administrator guide](docs/admin-guide.md)
-- [Security guide](docs/security.md)
+- [Security Policy](SECURITY.md)
+- [Security Guide](docs/security.md)
+- [User Guide](docs/user-guide.md)
+- [Administrator Guide](docs/admin-guide.md)
+- [System Guide](docs/system-guide.md)
+- [Architecture](docs/architecture.md)
+- [Requirement Traceability](docs/requirement-traceability.md)
+- [Capability Assessment](docs/capability-assessment.md)
+- [Risk Register](docs/risk-register.md)
+- [Implementation Plan](docs/implementation-plan.md)
 - [Troubleshooting](docs/troubleshooting.md)
-- [Known limitations](docs/known-limitations.md)
-- [Release notes](docs/release-notes.md)
-- [Local authentication demo](docs/local-auth-demo.md)
-- [Complete system guide](docs/system-guide.md)
+- [Known Limitations](docs/known-limitations.md)
+- [Release Notes](docs/release-notes.md)
+- [Process Monitoring](docs/process-monitoring.md)
+- [Local Authentication Demo](docs/local-auth-demo.md)

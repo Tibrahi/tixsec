@@ -20,6 +20,7 @@ pub const UNIT_NAME: &str = "tixsec-sentinel.service";
 const SYSTEM_UNIT_PATH: &str = "/etc/systemd/system/tixsec-sentinel.service";
 const INSTALLED_BINARY_PATH: &str = "/usr/local/sbin/tixsec";
 const INSTALLED_CLI_PATH: &str = "/usr/local/bin/tixsec";
+const INSTALLED_COMPAT_CLI_PATH: &str = "/usr/bin/tixsec";
 const SYSTEM_STATE_ROOT: &str = "/var/lib/tixsec";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -102,6 +103,13 @@ impl ServiceManager {
             replace_or_verify_binary(installed_binary, source_bytes, replace, 0o750)?;
         let cli_changed =
             replace_or_verify_binary(Path::new(INSTALLED_CLI_PATH), source_bytes, replace, 0o755)?;
+        if Path::new("/usr/bin").is_dir() {
+            let _ = replace_or_verify_symlink(
+                Path::new(INSTALLED_COMPAT_CLI_PATH),
+                Path::new(INSTALLED_CLI_PATH),
+                replace,
+            );
+        }
         let expected_unit = Self::unit_definition();
         let unit_path = Path::new(SYSTEM_UNIT_PATH);
         let unit_changed = replace_or_verify_text(unit_path, &expected_unit, replace)?;
@@ -173,6 +181,10 @@ impl ServiceManager {
         {
             let _ = SentinelSupervisor::stop(&state_paths);
         }
+        let _ = remove_managed_symlink(
+            Path::new(INSTALLED_COMPAT_CLI_PATH),
+            Path::new(INSTALLED_CLI_PATH),
+        );
         for path in [INSTALLED_BINARY_PATH, INSTALLED_CLI_PATH] {
             match fs::remove_file(path) {
                 Ok(()) => {}
@@ -305,6 +317,48 @@ fn enable_unit(unit_path: &Path, enable_path: &Path, replace: bool) -> Result<bo
     Ok(true)
 }
 
+fn replace_or_verify_symlink(path: &Path, target: &Path, replace: bool) -> Result<bool> {
+    if let Ok(existing) = fs::read_link(path) {
+        if existing == target {
+            return Ok(false);
+        }
+        if !replace {
+            return Err(Error::lifecycle(
+                "installed TIXSEC command link differs from this version; use --replace to replace it",
+            ));
+        }
+        fs::remove_file(path)
+            .map_err(|error| Error::io("failed to remove existing TIXSEC command link", error))?;
+    } else if path.symlink_metadata().is_ok() {
+        if !replace {
+            return Err(Error::lifecycle(
+                "TIXSEC command compatibility path exists but is not a symbolic link",
+            ));
+        }
+        fs::remove_file(path).map_err(|error| {
+            Error::io("failed to remove conflicting TIXSEC command path", error)
+        })?;
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| Error::io("failed to create command link directory", error))?;
+    }
+    std::os::unix::fs::symlink(target, path)
+        .map_err(|error| Error::io("failed to create TIXSEC command link", error))?;
+    Ok(true)
+}
+
+fn remove_managed_symlink(path: &Path, target: &Path) -> Result<()> {
+    match fs::read_link(path) {
+        Ok(existing) if existing == target => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(Error::io("failed to remove TIXSEC command link", error)),
+        },
+        _ => Ok(()),
+    }
+}
+
 fn remove_enabled_link() -> Result<()> {
     let enable_path =
         Path::new("/etc/systemd/system/multi-user.target.wants/tixsec-sentinel.service");
@@ -417,5 +471,30 @@ mod tests {
         assert!(!report.manager_reload_verified);
         assert!(!report.engine_started);
         assert_eq!(report.engine_pid, None);
+    }
+
+    #[test]
+    fn managed_command_symlink_is_created_and_replaced() {
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-service-link-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        let first = root.join("first");
+        let second = root.join("second");
+        let link = root.join("tixsec");
+        fs::create_dir_all(&root).expect("test directory must be created");
+        fs::write(&first, b"first").expect("first target must be written");
+        fs::write(&second, b"second").expect("second target must be written");
+        assert!(replace_or_verify_symlink(&link, &first, false).expect("link must be created"));
+        assert_eq!(fs::read_link(&link).expect("link must exist"), first);
+        assert!(replace_or_verify_symlink(&link, &second, true).expect("link must be replaced"));
+        assert_eq!(fs::read_link(&link).expect("link must exist"), second);
+        remove_managed_symlink(&link, &second).expect("managed link must be removed");
+        assert!(fs::symlink_metadata(&link).is_err());
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -3,26 +3,60 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec
+#   sudo bash install tixsec /path/to/tixsec-linux-x86_64.tar
 #
 # Optional environment variables:
 #   TIXSEC_RAW_URL      Override the repository raw base URL
 #   TIXSEC_RELEASE_URL  Override the release asset base URL
+#   TIXSEC_ARCHIVE      Install from an already-downloaded release archive
 set -euo pipefail
 
-if [[ $# -gt 0 && "${1:-}" != "tixsec" ]]; then
+usage() {
     printf 'Usage: curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec\n' >&2
+    printf '   or: sudo bash install tixsec /path/to/tixsec-linux-x86_64.tar\n' >&2
+}
+
+if [[ $# -gt 2 ]]; then
+    usage
     exit 1
+fi
+
+if [[ $# -gt 0 && "${1:-}" != "tixsec" ]]; then
+    usage
+    exit 1
+fi
+
+ARCHIVE="${2:-${TIXSEC_ARCHIVE:-}}"
+if [[ -n "$ARCHIVE" ]]; then
+    if [[ ! -f "$ARCHIVE" ]]; then
+        printf 'Saved release archive not found: %s\n' "$ARCHIVE" >&2
+        exit 1
+    fi
+    export TIXSEC_ARCHIVE="$ARCHIVE"
 fi
 
 if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
     printf 'TIXSEC installation requires administrator privileges.\n' >&2
-    printf 'Run: curl -fsSL https://raw.githubusercontent.com/Tibrahi/tixsec/main/install | sudo bash -s tixsec\n' >&2
+    usage
     exit 1
 fi
 
 RAW_BASE="${TIXSEC_RAW_URL:-https://raw.githubusercontent.com/Tibrahi/tixsec/main}"
 RAW_BASE="${RAW_BASE%/}"
 SCRIPT_URL="${RAW_BASE}/scripts/install-release.sh"
+
+LOCAL_INSTALLER=""
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [[ -f "${SCRIPT_DIR}/scripts/install-release.sh" ]]; then
+        LOCAL_INSTALLER="${SCRIPT_DIR}/scripts/install-release.sh"
+    fi
+fi
+
+if [[ -n "$LOCAL_INSTALLER" ]]; then
+    bash "$LOCAL_INSTALLER"
+    exit $?
+fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/tixsec-bootstrap.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT

@@ -7,6 +7,8 @@
 # Optional environment variables:
 #   TIXSEC_RELEASE_URL  Override the release asset base URL
 #                       (default: https://github.com/Tibrahi/tixsec/releases/latest/download)
+#   TIXSEC_ARCHIVE      Install from an already-downloaded release archive
+#   TIXSEC_ARCHIVE_SHA256  Checksum file for TIXSEC_ARCHIVE
 set -euo pipefail
 
 if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
@@ -49,6 +51,31 @@ fetch() {
     fi
 }
 
+verify_sha256() {
+    local archive="$1"
+    local checksum_file="$2"
+    local expected actual
+    expected="$(awk 'NR == 1 { print tolower($1) }' "$checksum_file")"
+    if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+        printf 'The checksum file is invalid: %s\n' "$checksum_file" >&2
+        return 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual="$(sha256sum "$archive" | awk '{ print tolower($1) }')"
+    elif command -v shasum >/dev/null 2>&1; then
+        actual="$(shasum -a 256 "$archive" | awk '{ print tolower($1) }')"
+    else
+        printf 'sha256sum or shasum is required to verify the release.\n' >&2
+        return 1
+    fi
+    if [[ "$actual" != "$expected" ]]; then
+        printf 'SHA-256 verification failed for %s\n' "$archive" >&2
+        printf 'Expected: %s\n' "$expected" >&2
+        printf 'Actual:   %s\n' "$actual" >&2
+        return 1
+    fi
+}
+
 fetch_release_file() {
     local name="$1"
     local url="${BASE_URL}/${name}"
@@ -63,25 +90,48 @@ fetch_release_file() {
     fi
 }
 
-printf 'Downloading %s...\n' "$ASSET"
-fetch_release_file "${ASSET}"
-fetch_release_file "${ASSET}.sha256"
-
-printf 'Verifying SHA-256 checksum...\n'
-(
-    cd "$WORK"
-    if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum -c "${ASSET}.sha256"
-    elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 -c "${ASSET}.sha256"
-    else
-        printf 'sha256sum or shasum is required to verify the release.\n' >&2
+ARCHIVE_SOURCE="${TIXSEC_ARCHIVE:-}"
+ARCHIVE_CHECKSUM="${TIXSEC_ARCHIVE_SHA256:-}"
+if [[ -n "$ARCHIVE_SOURCE" ]]; then
+    if [[ ! -f "$ARCHIVE_SOURCE" ]]; then
+        printf 'Saved release archive not found: %s\n' "$ARCHIVE_SOURCE" >&2
         exit 1
     fi
-)
+    printf 'Using saved release archive %s...\n' "$ARCHIVE_SOURCE"
+    cp "$ARCHIVE_SOURCE" "${WORK}/${ASSET}"
+    if [[ -n "$ARCHIVE_CHECKSUM" ]]; then
+        if [[ ! -f "$ARCHIVE_CHECKSUM" ]]; then
+            printf 'Saved checksum file not found: %s\n' "$ARCHIVE_CHECKSUM" >&2
+            exit 1
+        fi
+        cp "$ARCHIVE_CHECKSUM" "${WORK}/${ASSET}.sha256"
+    elif [[ -f "${ARCHIVE_SOURCE}.sha256" ]]; then
+        cp "${ARCHIVE_SOURCE}.sha256" "${WORK}/${ASSET}.sha256"
+    else
+        printf 'Downloading checksum for the saved archive...\n'
+        if ! fetch "${BASE_URL}/${ASSET}.sha256" "${WORK}/${ASSET}.sha256"; then
+            printf 'A checksum file is required. Save %s.sha256 beside the archive or set TIXSEC_ARCHIVE_SHA256.\n' "$ARCHIVE_SOURCE" >&2
+            exit 1
+        fi
+    fi
+else
+    printf 'Downloading %s...\n' "$ASSET"
+    fetch_release_file "${ASSET}"
+    fetch_release_file "${ASSET}.sha256"
+fi
+
+printf 'Verifying SHA-256 checksum...\n'
+verify_sha256 "${WORK}/${ASSET}" "${WORK}/${ASSET}.sha256"
 
 printf 'Extracting TIXSEC...\n'
-tar --no-same-owner -xf "${WORK}/${ASSET}" -C "${WORK}" tixsec
+if ! tar --no-same-owner -xf "${WORK}/${ASSET}" -C "${WORK}" tixsec; then
+    printf 'Failed to extract tixsec from %s.\n' "$ASSET" >&2
+    exit 1
+fi
+if [[ ! -f "${WORK}/tixsec" || -L "${WORK}/tixsec" ]]; then
+    printf 'The release archive does not contain a regular tixsec binary.\n' >&2
+    exit 1
+fi
 chmod 755 "${WORK}/tixsec"
 
 if ! "${WORK}/tixsec" --version >/dev/null 2>&1; then
@@ -94,6 +144,7 @@ printf 'Installing TIXSEC system-wide...\n'
 "${WORK}/tixsec" install
 
 printf '\nTIXSEC is installed. Next steps:\n'
+printf '  hash -r\n'
 printf '  tixsec status\n'
 printf '  tixsec gui\n'
-printf '  sudo tixsec update\n'
+printf '  sudo /usr/local/bin/tixsec update\n'

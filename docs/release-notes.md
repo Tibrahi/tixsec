@@ -1,3 +1,29 @@
+# TIXSEC 0.1.1 Release Notes
+
+## Installer and production hardening
+
+- Native systemd D-Bus calls now use a 30-second timeout with explicit operation names and
+  timeout diagnostics. Service start verification uses the same 30-second window.
+- System state permissions are applied exactly and are independent of umask. Legacy
+  root-only state files are relaxed on install and again at SENTINEL startup so normal-user
+  status commands can read health and evidence metadata.
+- Non-root commands no longer attempt to change permissions on root-owned system state.
+- The one-command installer now supports saved archives through
+  `sudo bash install tixsec /path/to/tixsec-linux-x86_64.tar` or `TIXSEC_ARCHIVE`.
+- Checksum verification compares the actual archive hash instead of relying on the filename
+  inside the checksum file, and extraction uses `--no-same-owner` with a regular-file check.
+- System installation adds a managed `/usr/bin/tixsec` compatibility link so `tixsec` and
+  `sudo tixsec` resolve consistently. Uninstall removes the managed link.
+- Error messages now use the installed absolute path when sudo's secure PATH does not include
+  `/usr/local/bin`.
+
+## Dashboard and documentation
+
+- Native dashboard cards and panels now use a shared box model for margins, horizontal and
+  vertical padding, radii, shadows, and control spacing.
+- GitHub-facing documentation is reorganized into **General**, **Installation**, **Commands**,
+  and **Security**, with a root [SECURITY.md](../SECURITY.md) policy.
+
 # TIXSEC 0.1.0 Release Notes
 
 ## Included

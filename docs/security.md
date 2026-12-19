@@ -6,9 +6,12 @@ TIXSEC does not require registration, cloud services, external databases, or ext
 
 ## Permissions
 
-- State root: `0700`
-- State files: `0600`
-- System service: root-owned binary and unit
+- Local user state: directories `0700`, files `0600`
+- System state `/var/lib/tixsec`: directories `0755`, files `0644` for readable status and evidence metadata
+- Service binary `/usr/local/sbin/tixsec`: `0750`, owned by `root:root`
+- CLI binary `/usr/local/bin/tixsec`: `0755`, owned by `root:root`
+- Compatibility link `/usr/bin/tixsec`: symbolic link to `/usr/local/bin/tixsec`
+- Systemd unit: owned by `root:root`
 - Process enforcement: root or process owner
 
 ## Evidence integrity
