@@ -59,6 +59,10 @@ pub fn set_private_dir(path: &Path) -> io::Result<()> {
     set_dir_mode(path, 0o700)
 }
 
+pub fn set_file_mode(path: &Path, mode: u32) -> io::Result<()> {
+    set_dir_mode(path, mode)
+}
+
 pub fn set_dir_mode(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {

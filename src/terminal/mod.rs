@@ -137,7 +137,8 @@ Advanced commands:
 
 Notes:
   `gui` opens the native graphical dashboard. `dashboard` is the terminal view.
-  Protection reports ACTIVE when all mandatory gates pass; otherwise DEGRADED.";
+  Protection reports ACTIVE when all mandatory gates pass; otherwise DEGRADED.
+  If sudo cannot find `tixsec`, use the installed path: sudo /usr/local/bin/tixsec <command>.";
 
 pub fn run(arguments: &[String]) -> Result<u8> {
     if arguments.len() > 5 {
@@ -184,7 +185,7 @@ pub fn run(arguments: &[String]) -> Result<u8> {
                     && Path::new("/etc/systemd/system/tixsec-sentinel.service").exists()
                 {
                     return Err(Error::permission(
-                        "TIXSEC is installed system-wide; run 'sudo tixsec uninstall' to remove it",
+                        "TIXSEC is installed system-wide; run 'sudo /usr/local/bin/tixsec uninstall' to remove it",
                     ));
                 } else {
                     uninstall_local_tixsec()?;
@@ -1125,7 +1126,7 @@ fn uninstall_local_tixsec() -> Result<()> {
         let service = ServiceManager::inspect()?;
         if service.unit_installed {
             return Err(Error::permission(
-                "native system service is installed; run 'sudo tixsec disable' before local uninstall",
+                "native system service is installed; run 'sudo /usr/local/bin/tixsec disable' before local uninstall",
             ));
         }
     }
@@ -1756,7 +1757,8 @@ fn run_protect(arguments: &[String]) -> Result<()> {
             config.protection_enabled = true;
             config.validate()?;
             crate::core::storage::write_private_atomic(&paths.config, &config.render())?;
-            println!("Protection setting enabled. Restart SENTINEL for the change to take effect.");
+            println!("Protection setting enabled.");
+            println!("Restart SENTINEL with: sudo /usr/local/bin/tixsec install");
             Ok(())
         }
         (Some("disable"), None) => {
@@ -2808,7 +2810,7 @@ fn run_update(check_only: bool, force: bool) -> Result<()> {
         );
         println!("Asset: {} (SHA-256 verified)", report.asset);
         println!("SHA-256: {}", report.sha256);
-        println!("Run 'sudo tixsec update' to install it.");
+        println!("Run 'sudo /usr/local/bin/tixsec update' to install it.");
         return Ok(());
     }
     println!("Downloaded {} (SHA-256 verified).", report.asset);

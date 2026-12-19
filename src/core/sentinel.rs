@@ -36,7 +36,8 @@ use crate::core::observation::{
 use crate::core::process_monitor::{probe_process_event_source, ProcessTracker};
 use crate::core::profile::MachineProfile;
 use crate::core::storage::{
-    current_effective_uid, read_optional_text, state_owner_uid, write_private_atomic, StatePaths,
+    current_effective_uid, read_optional_text, relax_system_state_permissions, state_owner_uid,
+    write_private_atomic, StatePaths,
 };
 use crate::core::subsystem::{SubsystemState, SubsystemStatus};
 use crate::core::system_monitor::{capture_system, evaluate_system};
@@ -356,6 +357,9 @@ impl SentinelEngine {
             &engine.paths.root.join("config/enforcement.conf"),
         ) {
             return engine.fail(format!("enforcement policy initialization failed: {error}"));
+        }
+        if let Err(error) = relax_system_state_permissions(&engine.paths.root) {
+            return engine.fail(format!("state permission initialization failed: {error}"));
         }
         let _ = initialize_bad_hashes(&bad_hashes_path(&engine.paths));
         engine.write_pid_record()?;

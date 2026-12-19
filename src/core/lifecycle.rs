@@ -564,7 +564,8 @@ fn deployment_verified(sentinel: &SentinelStatus) -> (bool, String) {
     }
     (
         false,
-        "not running as root and no installed native service; run 'sudo tixsec install'".to_owned(),
+        "not running as root and no installed native service; run 'sudo /usr/local/bin/tixsec install'"
+            .to_owned(),
     )
 }
 

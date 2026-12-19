@@ -1,6 +1,6 @@
 use crate::core::error::{Error, Result};
 use crate::core::storage::current_effective_uid;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const SYSTEMD_DESTINATION: &str = "org.freedesktop.systemd1";
 const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
 const SYSTEMD_INTERFACE: &str = "org.freedesktop.systemd1.Manager";
-const DBUS_TIMEOUT: Duration = Duration::from_secs(10);
+const DBUS_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub struct DbusReply {
@@ -168,13 +168,13 @@ impl SystemdClient {
         self.stream
             .write_all(&message)
             .map_err(|error| Error::io("failed to send systemd D-Bus request", error))?;
-        self.read_reply(serial)
+        self.read_reply(serial, member)
     }
 
-    fn read_reply(&mut self, expected_serial: u32) -> Result<DbusReply> {
+    fn read_reply(&mut self, expected_serial: u32, operation: &str) -> Result<DbusReply> {
         loop {
             let mut header = [0u8; 16];
-            read_exact(&mut self.stream, &mut header)?;
+            read_exact(&mut self.stream, &mut header, operation)?;
             if header[0] != b'l' {
                 return Err(Error::lifecycle(
                     "systemd returned an unsupported D-Bus byte order",
@@ -197,11 +197,11 @@ impl SystemdClient {
             ) as usize;
             let header_padding_length = padding_to_8(16 + fields_length);
             let mut header_fields = vec![0u8; fields_length];
-            read_exact(&mut self.stream, &mut header_fields)?;
+            read_exact(&mut self.stream, &mut header_fields, operation)?;
             let mut header_padding = vec![0u8; header_padding_length];
-            read_exact(&mut self.stream, &mut header_padding)?;
+            read_exact(&mut self.stream, &mut header_padding, operation)?;
             let mut body = vec![0u8; body_length];
-            read_exact(&mut self.stream, &mut body)?;
+            read_exact(&mut self.stream, &mut body, operation)?;
             let fields = parse_header_fields(&header_fields)?;
 
             // D-Bus may deliver asynchronous signals (for example NameAcquired)
@@ -271,10 +271,25 @@ fn read_line(stream: &mut UnixStream) -> Result<String> {
         .map_err(|_| Error::lifecycle("systemd authentication response is not valid UTF-8"))
 }
 
-pub(crate) fn read_exact(stream: &mut UnixStream, buffer: &mut [u8]) -> Result<()> {
+pub(crate) fn read_exact(
+    stream: &mut UnixStream,
+    buffer: &mut [u8],
+    operation: &str,
+) -> Result<()> {
     stream
         .read_exact(buffer)
-        .map_err(|error| Error::io("failed to read systemd D-Bus response", error))
+        .map_err(|error| map_read_error(error, operation))
+}
+
+fn map_read_error(error: std::io::Error, operation: &str) -> Error {
+    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) {
+        Error::lifecycle(format!(
+            "systemd D-Bus response timed out after {} seconds during {operation}",
+            DBUS_TIMEOUT.as_secs()
+        ))
+    } else {
+        Error::io("failed to read systemd D-Bus response", error)
+    }
 }
 
 pub fn encode_method_call(
@@ -664,5 +679,12 @@ mod tests {
     fn systemd_string_body_is_aligned() {
         let body = encode_strings(&["tixsec-sentinel.service", "replace"]);
         assert_eq!(body.len() % 4, 0);
+    }
+
+    #[test]
+    fn dbus_read_timeout_is_reported_with_operation_and_limit() {
+        let error = map_read_error(std::io::Error::from(ErrorKind::WouldBlock), "Reload");
+        let text = error.to_string();
+        assert!(text.contains("timed out after 30 seconds during Reload"));
     }
 }

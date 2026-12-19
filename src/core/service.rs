@@ -21,7 +21,7 @@ const SYSTEM_UNIT_PATH: &str = "/etc/systemd/system/tixsec-sentinel.service";
 const INSTALLED_BINARY_PATH: &str = "/usr/local/sbin/tixsec";
 const INSTALLED_CLI_PATH: &str = "/usr/local/bin/tixsec";
 const SYSTEM_STATE_ROOT: &str = "/var/lib/tixsec";
-const START_TIMEOUT: Duration = Duration::from_secs(10);
+const START_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -200,7 +200,9 @@ impl ServiceManager {
         let source_bytes = fs::read(&source_binary)
             .map_err(|error| Error::io("failed to read source TIXSEC binary", error))?;
         let binary_installed = Path::new(INSTALLED_BINARY_PATH).is_file();
-        let binary_matches_source = fs::read(INSTALLED_BINARY_PATH)
+        let binary_matches_source = [INSTALLED_BINARY_PATH, INSTALLED_CLI_PATH]
+            .into_iter()
+            .find_map(|path| fs::read(path).ok())
             .map(|installed_bytes| installed_bytes == source_bytes)
             .unwrap_or(false);
         let state_paths = if std::env::var_os("TIXSEC_STATE_DIR").is_some() {

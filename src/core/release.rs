@@ -474,7 +474,7 @@ pub fn update_tixsec(check_only: bool, force: bool) -> Result<UpdateReport> {
                 || Path::new("/etc/systemd/system/tixsec-sentinel.service").exists())
         {
             return Err(Error::permission(
-                "TIXSEC is installed system-wide; run 'sudo tixsec update'",
+                "TIXSEC is installed system-wide; run 'sudo /usr/local/bin/tixsec update'",
             ));
         }
         let current_exe = std::env::current_exe()

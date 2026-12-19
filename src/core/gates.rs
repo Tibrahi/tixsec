@@ -141,7 +141,8 @@ pub fn evaluate(
         detail: if protection_enabled {
             "protection is enabled in configuration".to_owned()
         } else {
-            "protection is disabled; run 'tixsec protect enable'".to_owned()
+            "protection is disabled; run 'sudo /usr/local/bin/tixsec protect enable' and restart SENTINEL"
+                .to_owned()
         },
     });
 

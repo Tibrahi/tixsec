@@ -139,8 +139,20 @@ impl StatePaths {
                 if !metadata.is_dir() {
                     return Err(Error::storage("TIXSEC state path is not a directory"));
                 }
-                platform::set_dir_mode(&self.root, dir_mode_for(&self.root))
-                    .map_err(|error| Error::io("failed to secure TIXSEC state directory", error))?;
+                let expected_mode = dir_mode_for(&self.root);
+                if platform::metadata_mode(&metadata) & 0o777 != expected_mode {
+                    let effective = effective_uid()?.unwrap_or(1);
+                    let owner = platform::metadata_uid(&metadata);
+                    if effective == 0 || effective == owner {
+                        platform::set_dir_mode(&self.root, expected_mode).map_err(|error| {
+                            Error::io("failed to secure TIXSEC state directory", error)
+                        })?;
+                    } else if !is_system_state_path(&self.root) {
+                        return Err(Error::permission(
+                            "TIXSEC state directory is owned by another user",
+                        ));
+                    }
+                }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let mut builder = platform::dir_builder_with_mode(dir_mode_for(&self.root));
@@ -148,6 +160,8 @@ impl StatePaths {
                     .recursive(true)
                     .create(&self.root)
                     .map_err(|error| Error::io("failed to create TIXSEC state directory", error))?;
+                platform::set_dir_mode(&self.root, dir_mode_for(&self.root))
+                    .map_err(|error| Error::io("failed to secure TIXSEC state directory", error))?;
             }
             Err(error) => {
                 return Err(Error::io("failed to inspect TIXSEC state directory", error));
@@ -174,11 +188,16 @@ pub fn write_atomic_with_mode(path: &Path, contents: &str, mode: u32) -> Result<
     let parent = path
         .parent()
         .ok_or_else(|| Error::storage("local state path has no parent directory"))?;
+    let parent_existed = parent.exists();
     let mut builder = platform::dir_builder_with_mode(dir_mode_for(parent));
     builder
         .recursive(true)
         .create(parent)
         .map_err(|error| Error::io("failed to create local state directory", error))?;
+    if !parent_existed {
+        platform::set_dir_mode(parent, dir_mode_for(parent))
+            .map_err(|error| Error::io("failed to secure local state directory", error))?;
+    }
 
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -207,6 +226,8 @@ pub fn write_atomic_with_mode(path: &Path, contents: &str, mode: u32) -> Result<
         drop(file);
         fs::rename(&temporary_path, path)
             .map_err(|error| Error::io("failed to replace local state file", error))?;
+        platform::set_file_mode(path, mode)
+            .map_err(|error| Error::io("failed to secure local state file", error))?;
         Ok(())
     })();
     if write_result.is_err() {
@@ -227,11 +248,16 @@ pub fn write_binary_atomic_with_mode(path: &Path, contents: &[u8], mode: u32) ->
     let parent = path
         .parent()
         .ok_or_else(|| Error::storage("local state path has no parent directory"))?;
+    let parent_existed = parent.exists();
     let mut builder = platform::dir_builder_with_mode(0o755);
     builder
         .recursive(true)
         .create(parent)
         .map_err(|error| Error::io("failed to create output directory", error))?;
+    if !parent_existed {
+        platform::set_dir_mode(parent, 0o755)
+            .map_err(|error| Error::io("failed to secure output directory", error))?;
+    }
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
@@ -258,6 +284,8 @@ pub fn write_binary_atomic_with_mode(path: &Path, contents: &[u8], mode: u32) ->
         drop(file);
         fs::rename(&temporary_path, path)
             .map_err(|error| Error::io("failed to replace output file", error))?;
+        platform::set_file_mode(path, mode)
+            .map_err(|error| Error::io("failed to secure output file", error))?;
         Ok(())
     })();
     if result.is_err() {
@@ -345,5 +373,28 @@ mod tests {
             ),
             0o600
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_state_writes_apply_the_exact_requested_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-mode-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        let path = root.join("runtime/state");
+        write_atomic_with_mode(&path, "content", 0o640).expect("state write must succeed");
+        let mode = fs::metadata(&path)
+            .expect("state metadata must exist")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o640);
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -69,3 +69,17 @@ curl -fsSL https://raw.githubusercontent.com/<public-owner>/<public-repo>/main/i
 
 Set `TIXSEC_RAW_URL` and `TIXSEC_RELEASE_URL` when testing a mirror. `tixsec update` also
 requires public release assets unless `TIXSEC_UPDATE_URL` points to a public mirror.
+
+## `sudo tixsec` reports command not found
+
+Use the installed absolute path when sudo's secure PATH does not include `/usr/local/bin`:
+
+```bash
+sudo /usr/local/bin/tixsec install
+sudo /usr/local/bin/tixsec update
+sudo /usr/local/bin/tixsec uninstall
+```
+
+If a stale `~/.local/bin/tixsec` shadows the system command, remove it or run the system
+installer; it removes the user-local launcher after a successful system install. Then run
+`hash -r` in the current shell.
