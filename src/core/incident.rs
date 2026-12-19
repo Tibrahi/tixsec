@@ -211,6 +211,16 @@ impl IncidentStore {
         self.save(&incident)?;
         Ok(incident)
     }
+
+    pub fn remove(&self, incident_id: &str) -> Result<()> {
+        validate_incident_id(incident_id)?;
+        let path = self.directory.join(format!("{incident_id}.incident"));
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(Error::io("failed to remove incident record", error)),
+        }
+    }
 }
 
 pub fn incident_id_for_detection(detection: &EventRecord) -> String {

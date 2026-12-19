@@ -2315,7 +2315,7 @@ fn draw_activity_card(
         palette.text,
     );
     if spark_w > 0 {
-        draw_spark_bars(
+        draw_bar_chart(
             canvas,
             Rect {
                 x: inner.right() - spark_w,
@@ -2325,7 +2325,7 @@ fn draw_activity_card(
             },
             &snapshot.activity_timeline,
             palette.accent,
-            palette.surface_alt,
+            palette.border,
         );
     }
     let subtitle = if snapshot.test_session_active {
@@ -2389,13 +2389,6 @@ fn render_monitoring_panel(
         );
         return;
     }
-    let max_observations = snapshot
-        .collectors
-        .iter()
-        .map(|collector| collector.observations)
-        .max()
-        .unwrap_or(1)
-        .max(1);
     let row_h = if layout.compact { 32 } else { 34 };
     let tile_h = row_h - 2;
     let mut row_y = inner.y + 30;
@@ -2444,13 +2437,16 @@ fn render_monitoring_panel(
             false,
             palette.muted,
         );
-        let bar_x = label_x;
-        let bar_w = (inner.right() - 10 - bar_x).max(20);
-        let bar_y = row_y + tile_h - 6;
-        canvas.fill_rounded_rect(bar_x, bar_y, bar_w, 3, 2, palette.border);
-        let fraction = collector.observations as f32 / max_observations as f32;
-        let fill_w = ((fraction * bar_w as f32).round() as i32).clamp(3, bar_w);
-        canvas.fill_rounded_rect(bar_x, bar_y, fill_w, 3, 2, color);
+        let dot_size = 8;
+        let dot_x = inner.right() - 10 - count_w - dot_size - 8;
+        canvas.fill_rounded_rect(
+            dot_x,
+            row_y + (tile_h - dot_size) / 2,
+            dot_size,
+            dot_size,
+            dot_size / 2,
+            color,
+        );
         row_y += row_h;
     }
 }
@@ -2688,7 +2684,7 @@ fn render_activity_panel(
             true,
             palette.muted,
         );
-        draw_spark_bars(
+        draw_bar_chart(
             canvas,
             Rect {
                 x: inner.x,
@@ -2698,7 +2694,7 @@ fn render_activity_panel(
             },
             &snapshot.activity_timeline,
             palette.accent,
-            palette.surface_alt,
+            palette.border,
         );
     }
 }
@@ -3627,56 +3623,74 @@ fn render_profile(
             )
         })
         .unwrap_or((0, 0));
-    let mut y = status_rect.y + 48;
-    let bar_w = status_rect.width - 40;
-    for (label, available, total) in [
+    let gauges = [
         (
             "Monitoring features",
             monitoring_available,
             monitoring_total,
         ),
         ("Protection actions", actions_available, actions_total),
-    ] {
-        let fraction = if total > 0 {
-            available as f32 / total as f32
+    ];
+    let gauge_radius = 30;
+    let gauge_top = status_rect.y + 48;
+    let usable_width = (status_rect.width - 40).max(120);
+    let column_width = usable_width / gauges.len() as i32;
+    for (index, (label, available, total)) in gauges.iter().enumerate() {
+        let fraction = if *total > 0 {
+            *available as f32 / *total as f32
         } else {
             0.0
         };
-        let text = format!("{label}: {available} of {total}");
+        let color = if *total > 0 && available == total {
+            palette.success
+        } else if *available > 0 {
+            palette.warning
+        } else {
+            palette.muted
+        };
+        let center_x = status_rect.x + 20 + column_width * index as i32 + column_width / 2;
+        let center_y = gauge_top + gauge_radius + 4;
+        canvas.draw_ring(center_x, center_y, gauge_radius, 9, palette.surface_alt);
+        if fraction > 0.0 {
+            canvas.draw_arc(
+                center_x,
+                center_y,
+                gauge_radius,
+                9,
+                -90.0,
+                -90.0 + 360.0 * fraction,
+                color,
+            );
+        }
+        let value_text = format!("{available}/{total}");
+        let value_size = layout.font(14);
+        let value_w = atlas.text_width(&value_text, value_size, true) as i32;
         canvas.draw_text(
             atlas,
-            status_rect.x + 20,
-            y,
-            &text,
+            center_x - value_w / 2,
+            center_y - value_size as i32 / 2,
+            &value_text,
+            value_size,
+            true,
+            palette.text,
+        );
+        let label_w = atlas.text_width(label, label_size, true) as i32;
+        canvas.draw_text(
+            atlas,
+            center_x - label_w / 2,
+            center_y + gauge_radius + 8,
+            label,
             label_size,
             true,
             palette.muted,
         );
-        y += label_size as i32 + 8;
-        canvas.fill_rounded_rect(status_rect.x + 20, y, bar_w, 8, 4, palette.surface_alt);
-        let fill =
-            ((fraction * bar_w as f32).round() as i32).max(if available > 0 { 4 } else { 0 });
-        if fill > 0 {
-            canvas.fill_rounded_rect(
-                status_rect.x + 20,
-                y,
-                fill,
-                8,
-                4,
-                if fraction >= 0.8 {
-                    palette.success
-                } else {
-                    palette.warning
-                },
-            );
-        }
-        y += 26;
     }
+    let y = gauge_top + gauge_radius * 2 + 38;
     if y + 20 < status_rect.bottom() {
         canvas.draw_text(
             atlas,
             status_rect.x + 20,
-            y + 4,
+            y,
             &format!(
                 "Updates every {} seconds. No sample data is used.",
                 DATA_REFRESH_MS / 1000
@@ -4174,7 +4188,7 @@ fn draw_scrollbar(
     );
 }
 
-fn draw_spark_bars(canvas: &mut Canvas, rect: Rect, values: &[usize], color: u32, track: u32) {
+fn draw_bar_chart(canvas: &mut Canvas, rect: Rect, values: &[usize], color: u32, baseline: u32) {
     if values.is_empty() || rect.width < 8 || rect.height < 4 {
         return;
     }
@@ -4182,12 +4196,16 @@ fn draw_spark_bars(canvas: &mut Canvas, rect: Rect, values: &[usize], color: u32
     let count = values.len();
     let gap = if rect.width / count as i32 >= 6 { 2 } else { 1 };
     let bar_w = ((rect.width - gap * (count as i32 - 1)) / count as i32).max(1);
+    let baseline_y = rect.bottom() - 1;
+    canvas.fill_rect(rect.x, baseline_y, rect.width, 1, baseline);
+    let chart_height = (rect.height - 2).max(1);
     for (index, value) in values.iter().enumerate() {
         let x = rect.x + index as i32 * (bar_w + gap);
-        canvas.fill_rect(x, rect.y, bar_w, rect.height, track);
-        let bar_h = ((*value as f32 / max_value as f32) * rect.height as f32).round() as i32;
-        if bar_h > 0 {
-            canvas.fill_rounded_rect(x, rect.bottom() - bar_h, bar_w, bar_h.max(2), 1, color);
+        if *value > 0 {
+            let bar_h = ((*value as f32 / max_value as f32) * chart_height as f32)
+                .round()
+                .max(2.0) as i32;
+            canvas.fill_rounded_rect(x, baseline_y - bar_h, bar_w, bar_h, 1, color);
         }
     }
 }

@@ -280,7 +280,7 @@ The activity mix is built from real recent records. It does not invent scores or
 
 ### History
 
-Shows the security-relevant actions TIXSEC captured or tried, newest first. Captured process starts, process disappearances, and PID reuse appear here alongside authentication, file, detection, and response activity. Routine background health checks, first-snapshot discovery, parent-relationship records, and ordinary network snapshots stay in the dedicated `network history` and `process history` commands instead of crowding this list. Click any row to see the full event details in plain language:
+Shows recorded actions TIXSEC captured or tried, newest first. Process starts, authentication, file changes, denied network policy actions, enforcement, and meaningful device changes appear here. Process disappearances, duplicate alert records, collector health checks, correlations, first-snapshot discovery, parent relationships, and ordinary network snapshots stay in their dedicated views instead of crowding this list. Click any row to see the full event details in plain language:
 
 - What happened
 - When it happened

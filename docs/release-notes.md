@@ -1,3 +1,20 @@
+# TIXSEC 0.1.12 Release Notes
+
+## Action-only history and truthful overview charts
+
+- History and Activity now show recorded actions only: process starts, authentication, file
+  changes, denied network policy actions, enforcement, and meaningful device changes.
+  Process disappearances, detection duplicates, collector health checks, correlations, and
+  internal monitoring notes remain in their dedicated views.
+- Replaced privilege-transition false positives. TIXSEC now reports a privilege transition only
+  when the same process instance changes real/effective UID between checks, not when a new
+  setuid process such as `sudo` or `fusermount3` starts.
+- SENTINEL startup removes legacy `TIXSEC-PRIV-002` incidents that were created by the old
+  setuid-process scan, while preserving the original event evidence.
+- Removed horizontal progress bars from the dashboard. Monitoring health uses round status
+  indicators, Profile capability bars use ring gauges, and activity charts render real bars
+  without full-height progress tracks.
+
 # TIXSEC 0.1.11 Release Notes
 
 ## Simulation and production dashboard consistency

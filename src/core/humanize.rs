@@ -310,18 +310,19 @@ pub fn gap_label(gap: &str) -> String {
 /// state changes that an operator can act on.
 pub fn is_activity_feed_event(category: &str, operation: &str, result: &str) -> bool {
     match category {
-        "collector_health" | "correlation" | "network_snapshot" | "network_snapshot_absence" => {
-            false
-        }
+        "authentication" | "enforcement" => true,
         "network_policy" => result == "policy_denied_observed",
-        "process_lifecycle" => {
-            matches!(
-                operation,
-                "process_started_observed" | "process_not_observed" | "process_identity_changed"
-            )
-        }
+        "process_lifecycle" => operation == "process_started_observed",
         "file_integrity" => operation != "file_baseline_discovered",
-        _ => true,
+        "device" => matches!(
+            operation,
+            "privilege_transition_observed"
+                | "privilege_configuration_changed"
+                | "removable_media_detected"
+                | "device_mount_changed"
+                | "startup_integrity_changed"
+        ),
+        _ => false,
     }
 }
 
@@ -707,15 +708,20 @@ mod tests {
             "process_started_observed",
             "appeared_between_snapshots"
         ));
-        assert!(is_activity_feed_event(
+        assert!(!is_activity_feed_event(
             "process_lifecycle",
             "process_not_observed",
             "absent_between_snapshots"
         ));
-        assert!(is_activity_feed_event(
+        assert!(!is_activity_feed_event(
             "process_lifecycle",
             "process_identity_changed",
             "pid_reuse_detected"
+        ));
+        assert!(!is_activity_feed_event(
+            "detection",
+            "rule_matched",
+            "medium"
         ));
         assert!(is_activity_feed_event(
             "network_policy",

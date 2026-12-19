@@ -10,15 +10,15 @@ use crate::core::correlation::{CorrelationEngine, CorrelationFinding, CORRELATIO
 use crate::core::detection::{DetectionFinding, RuleSet};
 use crate::core::device_monitor::{
     capture_device_activity, privilege_config_changes, privilege_config_snapshot,
-    scan_privilege_transitions,
+    privilege_state_map, privilege_transition_detected, scan_privilege_observations,
 };
 use crate::core::error::{Error, Result};
-use crate::core::events::{EventInput, EventStore};
+use crate::core::events::{EventInput, EventRecord, EventStore};
 use crate::core::evidence::EvidenceChain;
 use crate::core::file_inspection::{
     bad_hashes_path, initialize_bad_hashes, inspect_file, load_bad_hashes,
 };
-use crate::core::incident::IncidentStore;
+use crate::core::incident::{IncidentRecord, IncidentStore};
 use crate::core::lifecycle_monitor::{
     boot_id, boottime_seconds, monotonic_seconds, session_locked, suspend_gap_seconds,
 };
@@ -124,6 +124,32 @@ impl ProcessIdentity {
             self.pid, self.start_time_ticks, self.executable
         )
     }
+}
+
+fn legacy_false_privilege_incident(incident: &IncidentRecord, records: &[EventRecord]) -> bool {
+    if incident.rule_id != "TIXSEC-PRIV-002" {
+        return false;
+    }
+    let Some(detection) = records
+        .iter()
+        .find(|record| record.event_id == incident.detection_event_id)
+    else {
+        return false;
+    };
+    let Some(evidence) = detection
+        .original
+        .split_once("evidence=")
+        .and_then(|(_, rest)| rest.split(';').next())
+    else {
+        return false;
+    };
+    evidence.split(',').any(|event_id| {
+        records
+            .iter()
+            .find(|record| record.event_id == event_id.trim())
+            .map(|record| record.quality == "proc_uid_transition_scan")
+            .unwrap_or(false)
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -270,6 +296,7 @@ pub struct SentinelEngine {
     chain_last_hash: String,
     known_privilege_config: Option<BTreeMap<String, String>>,
     known_privilege_transitions: HashSet<String>,
+    previous_privilege_observations: BTreeMap<String, (u32, u32)>,
     previous_system_findings: HashSet<String>,
     startup_checked: bool,
     previous_removable: Option<Vec<String>>,
@@ -326,6 +353,7 @@ impl SentinelEngine {
             chain_last_hash: String::new(),
             known_privilege_config: None,
             known_privilege_transitions: HashSet::new(),
+            previous_privilege_observations: BTreeMap::new(),
             previous_system_findings: HashSet::new(),
             startup_checked: false,
             previous_removable: None,
@@ -395,6 +423,7 @@ impl SentinelEngine {
         if let Some(store) = engine.event_store.as_ref() {
             match store.read_all() {
                 Ok(records) => {
+                    engine.remove_legacy_false_privilege_incidents(&records)?;
                     engine.load_known_findings(&records);
                     engine.load_known_correlations(&records);
                 }
@@ -540,6 +569,16 @@ impl SentinelEngine {
                 }
             }
         }
+    }
+
+    fn remove_legacy_false_privilege_incidents(&self, records: &[EventRecord]) -> Result<()> {
+        let store = IncidentStore::new(&self.paths.root);
+        for incident in store.list()? {
+            if legacy_false_privilege_incident(&incident, records) {
+                store.remove(&incident.incident_id)?;
+            }
+        }
+        Ok(())
     }
 
     fn load_known_correlations(&mut self, records: &[crate::core::events::EventRecord]) {
@@ -880,26 +919,38 @@ impl SentinelEngine {
             }
         }
         self.known_privilege_config = Some(current_privilege);
-        for transition in scan_privilege_transitions() {
-            if self
-                .known_privilege_transitions
-                .insert(format!("priv:{transition}"))
-            {
-                self.append_event(EventInput {
-                    category: "device".to_owned(),
-                    source: "tixsec:device-monitor".to_owned(),
-                    observed_unix: now,
-                    collected_unix: now,
-                    quality: "proc_uid_transition_scan".to_owned(),
-                    actor: "process".to_owned(),
-                    process: transition.clone(),
-                    resource: "privilege-transition".to_owned(),
-                    operation: "privilege_transition_observed".to_owned(),
-                    result: "observed".to_owned(),
-                    original: format!("transition={transition}"),
-                })?;
+        let privilege_observations = scan_privilege_observations();
+        for observation in &privilege_observations {
+            let key = observation.key();
+            if privilege_transition_detected(&self.previous_privilege_observations, observation) {
+                let (previous_real, previous_effective) = self
+                    .previous_privilege_observations
+                    .get(&key)
+                    .copied()
+                    .unwrap_or((observation.real_uid, observation.effective_uid));
+                let transition = observation.label();
+                let transition_key = format!(
+                    "priv:{key}:{previous_real}:{previous_effective}->{}:{}",
+                    observation.real_uid, observation.effective_uid
+                );
+                if self.known_privilege_transitions.insert(transition_key) {
+                    self.append_event(EventInput {
+                        category: "device".to_owned(),
+                        source: "tixsec:device-monitor".to_owned(),
+                        observed_unix: now,
+                        collected_unix: now,
+                        quality: "proc_same_process_uid_change".to_owned(),
+                        actor: "process".to_owned(),
+                        process: transition.clone(),
+                        resource: "privilege-transition".to_owned(),
+                        operation: "privilege_transition_observed".to_owned(),
+                        result: "observed".to_owned(),
+                        original: format!("transition={transition}"),
+                    })?;
+                }
             }
         }
+        self.previous_privilege_observations = privilege_state_map(&privilege_observations);
 
         // Memory and process-count thresholds.
         if let Ok(snapshot) = capture_system() {
@@ -2180,5 +2231,61 @@ mod tests {
             snapshot.state, snapshot.snapshot_unix, snapshot.sequence, snapshot.reason
         );
         assert_eq!(HealthSnapshot::parse(&text).unwrap(), snapshot);
+    }
+
+    #[test]
+    fn legacy_setuid_incidents_are_identified_for_cleanup() {
+        let evidence = EventRecord {
+            sequence: 1,
+            event_id: "evidence-1".to_owned(),
+            category: "device".to_owned(),
+            source: "tixsec:device-monitor".to_owned(),
+            observed_unix: 1,
+            collected_unix: 1,
+            quality: "proc_uid_transition_scan".to_owned(),
+            actor: "process".to_owned(),
+            process: "pid:100:name=sudo:ruid=1000:euid=0".to_owned(),
+            resource: "privilege-transition".to_owned(),
+            operation: "privilege_transition_observed".to_owned(),
+            result: "observed".to_owned(),
+            original: "transition=pid:100:name=sudo:ruid=1000:euid=0".to_owned(),
+            integrity: "sha256:test".to_owned(),
+        };
+        let detection = EventRecord {
+            sequence: 2,
+            event_id: "detection-1".to_owned(),
+            category: "detection".to_owned(),
+            source: "/var/lib/tixsec/config/rules.conf".to_owned(),
+            observed_unix: 2,
+            collected_unix: 2,
+            quality: "deterministic_rule_evaluation".to_owned(),
+            actor: "global".to_owned(),
+            process: "unavailable".to_owned(),
+            resource: "TIXSEC-PRIV-002".to_owned(),
+            operation: "rule_matched".to_owned(),
+            result: "medium".to_owned(),
+            original: "rule_id=TIXSEC-PRIV-002; evidence=evidence-1; reason=test".to_owned(),
+            integrity: "sha256:test".to_owned(),
+        };
+        let incident = IncidentRecord {
+            incident_id: "INC-00000002".to_owned(),
+            detection_event_id: "detection-1".to_owned(),
+            rule_id: "TIXSEC-PRIV-002".to_owned(),
+            severity: "medium".to_owned(),
+            status: crate::core::incident::IncidentStatus::Open,
+            created_unix: 2,
+            updated_unix: 2,
+            summary: "test".to_owned(),
+        };
+        assert!(legacy_false_privilege_incident(
+            &incident,
+            &[evidence.clone(), detection.clone()]
+        ));
+        let mut real_evidence = evidence;
+        real_evidence.quality = "proc_same_process_uid_change".to_owned();
+        assert!(!legacy_false_privilege_incident(
+            &incident,
+            &[real_evidence, detection]
+        ));
     }
 }

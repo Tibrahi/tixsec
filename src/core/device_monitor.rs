@@ -117,19 +117,50 @@ pub fn privilege_config_changes(
     changes
 }
 
-pub fn scan_privilege_transitions() -> Vec<String> {
-    let mut transitions = Vec::new();
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrivilegeObservation {
+    pub pid: u32,
+    pub start_time_ticks: u64,
+    pub process_name: String,
+    pub real_uid: u32,
+    pub effective_uid: u32,
+}
+
+impl PrivilegeObservation {
+    pub fn key(&self) -> String {
+        format!("pid:{}:start:{}", self.pid, self.start_time_ticks)
+    }
+
+    pub fn label(&self) -> String {
+        format!(
+            "pid:{}:name={}:ruid={}:euid={}",
+            self.pid, self.process_name, self.real_uid, self.effective_uid
+        )
+    }
+}
+
+fn process_start_time_ticks(process_dir: &Path) -> Option<u64> {
+    let stat = fs::read_to_string(process_dir.join("stat")).ok()?;
+    let (_, after_name) = stat.rsplit_once(')')?;
+    after_name.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
+pub fn scan_privilege_observations() -> Vec<PrivilegeObservation> {
+    let mut observations = Vec::new();
     let Ok(entries) = fs::read_dir("/proc") else {
-        return transitions;
+        return observations;
     };
     for entry in entries.flatten() {
-        if transitions.len() >= 64 {
+        if observations.len() >= 4096 {
             break;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.chars().all(|character| character.is_ascii_digit()) {
             continue;
         }
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
         let status = match fs::read_to_string(entry.path().join("status")) {
             Ok(status) => status,
             Err(_) => continue,
@@ -149,19 +180,47 @@ pub fn scan_privilege_transitions() -> Vec<String> {
         if uids.len() < 2 {
             continue;
         }
-        let real = uids[0];
-        let effective = uids[1];
-        if effective == 0 && real != 0 {
-            transitions.push(format!(
-                "pid:{name}:name={process_name}:ruid={real}:euid={effective}"
-            ));
-        } else if real != effective {
-            transitions.push(format!(
-                "pid:{name}:name={process_name}:ruid={real}:euid={effective}"
-            ));
-        }
+        let Some(start_time_ticks) = process_start_time_ticks(&entry.path()) else {
+            continue;
+        };
+        observations.push(PrivilegeObservation {
+            pid,
+            start_time_ticks,
+            process_name,
+            real_uid: uids[0],
+            effective_uid: uids[1],
+        });
     }
-    transitions
+    observations.sort_by(|left, right| {
+        left.pid
+            .cmp(&right.pid)
+            .then(left.start_time_ticks.cmp(&right.start_time_ticks))
+    });
+    observations
+}
+
+pub fn privilege_state_map(observations: &[PrivilegeObservation]) -> BTreeMap<String, (u32, u32)> {
+    observations
+        .iter()
+        .map(|observation| {
+            (
+                observation.key(),
+                (observation.real_uid, observation.effective_uid),
+            )
+        })
+        .collect()
+}
+
+pub fn privilege_transition_detected(
+    previous: &BTreeMap<String, (u32, u32)>,
+    observation: &PrivilegeObservation,
+) -> bool {
+    previous
+        .get(&observation.key())
+        .map(|(real_uid, effective_uid)| {
+            *real_uid != observation.real_uid || *effective_uid != observation.effective_uid
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -188,5 +247,32 @@ mod tests {
         let _ = activity.removable_media.len();
         let _ = activity.mounts.len();
         let _ = activity.usb_devices.len();
+    }
+
+    #[test]
+    fn setuid_process_creation_is_not_reported_as_a_transition() {
+        let sudo = PrivilegeObservation {
+            pid: 100,
+            start_time_ticks: 500,
+            process_name: "sudo".to_owned(),
+            real_uid: 1000,
+            effective_uid: 0,
+        };
+        assert!(!privilege_transition_detected(&BTreeMap::new(), &sudo));
+        let previous = privilege_state_map(&[sudo.clone()]);
+        assert!(!privilege_transition_detected(&previous, &sudo));
+
+        let next_sudo = PrivilegeObservation {
+            pid: 101,
+            start_time_ticks: 501,
+            ..sudo.clone()
+        };
+        assert!(!privilege_transition_detected(&previous, &next_sudo));
+
+        let changed = PrivilegeObservation {
+            effective_uid: 1000,
+            ..sudo
+        };
+        assert!(privilege_transition_detected(&previous, &changed));
     }
 }
