@@ -1152,10 +1152,7 @@ impl DashboardSnapshot {
                 };
             }
         };
-        let event_path = test_paths
-            .as_ref()
-            .map(|paths| paths.events.clone())
-            .unwrap_or_else(|| application.paths().events.clone());
+        let event_path = dashboard_event_path(application.paths(), test_paths.as_ref());
         let test_event_status = test_session_active
             .then(|| EventStore::verify_read_only(&event_path).ok())
             .flatten();
@@ -1396,6 +1393,15 @@ fn active_test_paths_from(
     isolated
         .filter(|isolated| crate::core::test_session::is_active(isolated))
         .cloned()
+}
+
+fn dashboard_event_path(
+    production: &crate::core::storage::StatePaths,
+    test_paths: Option<&crate::core::storage::StatePaths>,
+) -> std::path::PathBuf {
+    test_paths
+        .map(crate::core::test_session::events_path)
+        .unwrap_or_else(|| production.events.clone())
 }
 
 struct TailEvent {
@@ -2016,7 +2022,7 @@ fn render_overview(
     let cards = overview.cards;
     draw_protection_card(canvas, atlas, icons, cards[0], snapshot, palette, layout);
     let engine_subtitle = if snapshot.test_session_active {
-        "Test view; engine runs separately".to_owned()
+        "Production engine; test data is separate".to_owned()
     } else if snapshot.engine_running
         && !snapshot
             .config
@@ -2041,7 +2047,11 @@ fn render_overview(
         atlas,
         icons,
         cards[1],
-        "ENGINE",
+        if snapshot.test_session_active {
+            "LIVE ENGINE"
+        } else {
+            "ENGINE"
+        },
         if snapshot.engine_running {
             "RUNNING"
         } else {
@@ -2059,15 +2069,25 @@ fn render_overview(
     );
     draw_activity_card(canvas, atlas, icons, cards[2], snapshot, palette, layout);
     let incident_subtitle = format!(
-        "{} open  |  {} total",
-        snapshot.open_incident_count, snapshot.incident_count
+        "{} open  |  {} total{}",
+        snapshot.open_incident_count,
+        snapshot.incident_count,
+        if snapshot.test_session_active {
+            " (simulation)"
+        } else {
+            ""
+        }
     );
     draw_stat_card(
         canvas,
         atlas,
         icons,
         cards[3],
-        "INCIDENTS",
+        if snapshot.test_session_active {
+            "SIMULATED INCIDENTS"
+        } else {
+            "INCIDENTS"
+        },
         &format_count(snapshot.incident_count),
         if snapshot.open_incident_count > 0 {
             palette.warning
@@ -2128,7 +2148,11 @@ fn draw_protection_card(
         atlas,
         icons,
         rect,
-        "PROTECTION",
+        if snapshot.test_session_active {
+            "LIVE PROTECTION"
+        } else {
+            "PROTECTION"
+        },
         Icon::Shield,
         palette,
         layout,
@@ -2184,7 +2208,13 @@ fn draw_protection_card(
         color,
     );
     let description = match snapshot.protection.as_str() {
-        "ACTIVE" => "All protections are active",
+        "ACTIVE" => {
+            if snapshot.test_session_active {
+                "Production protection is active"
+            } else {
+                "All protections are active"
+            }
+        }
         "DEGRADED" => snapshot
             .gate_summary
             .as_deref()
@@ -2255,7 +2285,11 @@ fn draw_activity_card(
         atlas,
         icons,
         rect,
-        "ACTIVITY",
+        if snapshot.test_session_active {
+            "SIMULATED ACTIVITY"
+        } else {
+            "ACTIVITY"
+        },
         Icon::Chart,
         palette,
         layout,
@@ -2294,7 +2328,11 @@ fn draw_activity_card(
             palette.surface_alt,
         );
     }
-    let subtitle = "Recorded security events";
+    let subtitle = if snapshot.test_session_active {
+        "Simulated security events"
+    } else {
+        "Recorded security events"
+    };
     canvas.draw_text(
         atlas,
         inner.x,
@@ -2326,7 +2364,11 @@ fn render_monitoring_panel(
         atlas,
         icons,
         rect,
-        "MONITORING HEALTH",
+        if snapshot.test_session_active {
+            "LIVE MONITORING HEALTH"
+        } else {
+            "MONITORING HEALTH"
+        },
         Icon::Activity,
         &summary,
         palette,
@@ -2427,7 +2469,11 @@ fn render_alerts_panel(
         atlas,
         icons,
         rect,
-        "RECENT ALERTS",
+        if snapshot.test_session_active {
+            "SIMULATED ALERTS"
+        } else {
+            "RECENT ALERTS"
+        },
         Icon::Warning,
         palette,
         layout,
@@ -2518,7 +2564,11 @@ fn render_activity_panel(
         atlas,
         icons,
         rect,
-        "ACTIVITY INSIGHTS",
+        if snapshot.test_session_active {
+            "SIMULATED ACTIVITY INSIGHTS"
+        } else {
+            "ACTIVITY INSIGHTS"
+        },
         Icon::Chart,
         palette,
         layout,
@@ -2667,7 +2717,11 @@ fn render_limits_panel(
         atlas,
         icons,
         rect,
-        "MONITORING LIMITS",
+        if snapshot.test_session_active {
+            "LIVE MONITORING LIMITS"
+        } else {
+            "MONITORING LIMITS"
+        },
         Icon::Info,
         palette,
         layout,
@@ -2745,12 +2799,21 @@ fn render_history(
         atlas,
         icons,
         list.list,
-        "HISTORY",
+        if snapshot.test_session_active {
+            "SIMULATED HISTORY"
+        } else {
+            "HISTORY"
+        },
         Icon::History,
         palette,
         layout,
     );
     if snapshot.recent_events.is_empty() {
+        let message = if snapshot.test_session_active {
+            "Simulation session active. No simulated events recorded yet. Production history is hidden; run 'tixsec test stop' to return to production."
+        } else {
+            "Nothing has been recorded yet."
+        };
         draw_empty_state(
             canvas,
             atlas,
@@ -2758,7 +2821,7 @@ fn render_history(
             list.list,
             Icon::Info,
             palette.muted,
-            "Nothing has been recorded yet.",
+            message,
             palette,
             layout,
         );
@@ -2866,7 +2929,11 @@ fn render_history(
         atlas,
         icons,
         list.detail,
-        "EVENT DETAILS",
+        if snapshot.test_session_active {
+            "SIMULATED EVENT DETAILS"
+        } else {
+            "EVENT DETAILS"
+        },
         Icon::Info,
         palette,
         layout,
@@ -2995,12 +3062,21 @@ fn render_incidents(
         atlas,
         icons,
         list.list,
-        "INCIDENTS",
+        if snapshot.test_session_active {
+            "SIMULATED INCIDENTS"
+        } else {
+            "INCIDENTS"
+        },
         Icon::Warning,
         palette,
         layout,
     );
     if snapshot.incidents.is_empty() {
+        let message = if snapshot.test_session_active {
+            "No simulated incidents recorded. Production incidents are hidden while simulation is active; run 'tixsec test stop' to return to production."
+        } else {
+            "No incidents recorded. TIXSEC opens one when a rule matches activity."
+        };
         draw_empty_state(
             canvas,
             atlas,
@@ -3008,7 +3084,7 @@ fn render_incidents(
             list.list,
             Icon::Check,
             palette.success,
-            "No incidents recorded. TIXSEC opens one when a rule matches activity.",
+            message,
             palette,
             layout,
         );
@@ -3125,7 +3201,11 @@ fn render_incidents(
         atlas,
         icons,
         list.detail,
-        "INCIDENT DETAILS",
+        if snapshot.test_session_active {
+            "SIMULATED INCIDENT DETAILS"
+        } else {
+            "INCIDENT DETAILS"
+        },
         Icon::Warning,
         palette,
         layout,
@@ -4464,6 +4544,52 @@ mod tests {
         assert_eq!(discovered.root, root);
 
         let _ = std::fs::remove_dir_all(discovered.root);
+    }
+
+    #[test]
+    fn dashboard_reads_events_from_the_active_test_session_store() {
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-dashboard-test-events-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let production = crate::core::storage::from_explicit_root(std::path::PathBuf::from(
+            crate::core::storage::SYSTEM_STATE_ROOT,
+        ));
+        let isolated = crate::core::storage::from_explicit_root(root.clone());
+        crate::core::test_session::start(&isolated, "login")
+            .expect("isolated test session must start");
+        crate::core::test_session::append_event(
+            &isolated,
+            crate::core::events::EventInput {
+                category: "authentication".to_owned(),
+                source: "test-session".to_owned(),
+                observed_unix: 1,
+                collected_unix: 1,
+                quality: "simulated".to_owned(),
+                actor: "ibrahim".to_owned(),
+                process: "unavailable".to_owned(),
+                resource: "test/login".to_owned(),
+                operation: "ssh_login_attempt".to_owned(),
+                result: "accepted".to_owned(),
+                original: "simulated=true".to_owned(),
+            },
+        )
+        .expect("simulated event must be stored");
+        let event_path = dashboard_event_path(&production, Some(&isolated));
+        assert_eq!(
+            event_path,
+            crate::core::test_session::events_path(&isolated)
+        );
+        let events = tail_events_matching(&event_path, 5, 64 * 1024, |_| true);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].source, "test-session");
+        assert_eq!(events[0].operation, "ssh_login_attempt");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

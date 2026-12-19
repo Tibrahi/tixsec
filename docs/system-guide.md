@@ -251,6 +251,11 @@ The dashboard is a native X11/XWayland window with:
 - Plain-language descriptions instead of internal event names
 - Device ID privacy control with an eye icon
 
+When a simulation test session is active, the dashboard labels live production panels as
+**LIVE** and simulated activity panels as **SIMULATED**. Run `tixsec test stop` to clear the
+simulation session and return the History, Activity, Alerts, and Incidents views to production
+records.
+
 ### Controls
 
 | Key | Action |

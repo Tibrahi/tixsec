@@ -1,4 +1,31 @@
+# TIXSEC 0.1.11 Release Notes
+
+## Simulation and production dashboard consistency
+
+- Fixed the graphical dashboard reading `<isolated-root>/events/events.log` instead of the
+  active test session's actual `runtime/test-session/events.log` path. Simulated sign-in,
+  file, alert, and incident records now appear in the dashboard while simulation mode is active.
+- Overview panels now label data by source: live production protection, engine, monitoring
+  health, and monitoring limits are explicitly marked **LIVE**, while activity, alerts,
+  incidents, and history are explicitly marked **SIMULATED**.
+- Empty simulation views now explain that production records are hidden and show the exact
+  `tixsec test stop` command for returning to production history.
+- Accepted simulated sign-ins now display as **Sign-in succeeded** instead of an unknown result.
+
 # TIXSEC 0.1.10 Release Notes
+
+## Visible terminal process activity
+
+- Process starts and disappearances captured by SENTINEL are included in the shared activity
+  feed, `tixsec history`, `tixsec activity`, and the graphical dashboard History view instead
+  of being stored but hidden.
+- Started processes use the explicit title **Process started**. Disappearances remain labeled
+  as **Process no longer visible** because snapshot absence is not termination proof.
+- Noisy first-snapshot discovery and parent-relationship records remain available in
+  `tixsec process history` without crowding the main activity feed.
+- TIXSEC records process executable paths and lifecycle observations; it does not record shell
+  command arguments or keystrokes. Short-lived processes can still fall between `/proc`
+  snapshots and remain covered by the reported monitoring gap.
 
 ## Authenticated protected-folder deletion
 
@@ -14,21 +41,6 @@
   that lock only after device-owner authentication.
 - TIXSEC does not force-close applications or break operating-system file locks. Close the
   application using the folder, clear the TIXSEC lock, then retry deletion.
-
-# TIXSEC 0.1.9 Release Notes
-
-## Visible terminal process activity
-
-- Process starts and disappearances captured by SENTINEL are now included in the shared
-  activity feed, `tixsec history`, `tixsec activity`, and the graphical dashboard History
-  view instead of being stored but hidden.
-- Started processes use the explicit title **Process started**. Disappearances remain
-  labeled as **Process no longer visible** because snapshot absence is not termination proof.
-- Noisy first-snapshot discovery and parent-relationship records remain available in
-  `tixsec process history` without crowding the main activity feed.
-- TIXSEC records process executable paths and lifecycle observations; it does not record
-  shell command arguments or keystrokes. Short-lived processes can still fall between
-  `/proc` snapshots and remain covered by the reported monitoring gap.
 
 # TIXSEC 0.1.8 Release Notes
 

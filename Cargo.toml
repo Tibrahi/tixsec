@@ -1,6 +1,6 @@
 [package]
 name = "tixsec"
-version = "0.1.10"
+version = "0.1.11"
 edition = "2021"
 description = "TIXSEC native endpoint security and forensic foundation"
 license = "Proprietary"

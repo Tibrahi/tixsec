@@ -103,6 +103,7 @@ pub fn result_label(result: &str) -> String {
         "observed" => "Recorded".to_owned(),
         "failed" => "Failed".to_owned(),
         "success" => "Succeeded".to_owned(),
+        "accepted" => "Succeeded".to_owned(),
         "invalid_user" => "Unknown account".to_owned(),
         "policy_denied_observed" => "Denied by policy".to_owned(),
         "observe" => "Recorded for review".to_owned(),
@@ -327,7 +328,7 @@ pub fn is_activity_feed_event(category: &str, operation: &str, result: &str) -> 
 pub fn event_title(category: &str, operation: &str, result: &str) -> String {
     match category {
         "authentication" => match result {
-            "success" => "Sign-in succeeded".to_owned(),
+            "success" | "accepted" => "Sign-in succeeded".to_owned(),
             "failed" => "Sign-in attempt failed".to_owned(),
             "invalid_user" => "Sign-in attempt for an unknown account".to_owned(),
             _ => "Sign-in activity recorded".to_owned(),
@@ -407,7 +408,7 @@ pub fn event_description(
                 format!(" from {source}")
             };
             let outcome = match result {
-                "success" => "The sign-in succeeded.",
+                "success" | "accepted" => "The sign-in succeeded.",
                 "failed" => "The sign-in did not succeed.",
                 "invalid_user" => "The account was not recognized by the system.",
                 _ => "The result was recorded.",
@@ -640,6 +641,11 @@ mod tests {
             "File content changed"
         );
         assert_eq!(result_label("invalid_user"), "Unknown account");
+        assert_eq!(result_label("accepted"), "Succeeded");
+        assert_eq!(
+            event_title("authentication", "ssh_login_attempt", "accepted"),
+            "Sign-in succeeded"
+        );
         assert_eq!(actor_label("account:ibrahim"), "Account ibrahim");
         assert_eq!(
             rule_label("TIXSEC-AUTH-001"),
