@@ -33,16 +33,13 @@ fn test_paths() -> Result<(
         return Ok((base.clone(), base));
     }
     let uid = crate::core::storage::current_effective_uid()?.unwrap_or(1000);
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let test_root = runtime.join(format!("tixsec-test-{uid}"));
+    let test = test_session::isolated_user_paths(uid);
+    let test_root = test.root.clone();
     let mut builder = crate::platform::dir_builder_private();
     builder
         .recursive(true)
         .create(&test_root)
         .map_err(|error| Error::io("failed to create the isolated test folder", error))?;
-    let test = crate::core::storage::from_explicit_root(test_root);
     Ok((base, test))
 }
 

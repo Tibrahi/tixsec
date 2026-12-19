@@ -2859,11 +2859,36 @@ fn print_service_install_report(report: &crate::core::service::ServiceInstallRep
     if let Some(pid) = report.engine_pid {
         println!("SENTINEL PID: {pid}");
     }
-    let state = Application::new()
-        .and_then(|mut application| application.status())
-        .map(|status| status.state)
-        .unwrap_or(ProtectionState::Degraded);
-    println!("Protection state: {}", state.label());
+    match Application::new().and_then(|mut application| application.status()) {
+        Ok(status) => {
+            println!("Protection state: {}", status.state.label());
+            for gate in status
+                .gates
+                .iter()
+                .filter(|gate| gate.mandatory && !gate.passed)
+            {
+                println!("Protection issue [{}]: {}", gate.name, gate.detail);
+            }
+            if status.state != ProtectionState::Active {
+                println!("Installation succeeded, but TIXSEC is not in ACTIVE protection state.");
+                println!("Review 'sudo /usr/local/bin/tixsec protect gates' before relying on protection.");
+            }
+        }
+        Err(error) => {
+            println!("Protection state: unavailable ({error})");
+        }
+    }
+    if let Ok(application) = Application::new() {
+        if let Ok(events) = EventStore::verify_read_only(&application.paths().events) {
+            if events.record_count > 0 {
+                println!(
+                    "Stored event records (install does not clear history): {} (state: {})",
+                    events.record_count,
+                    events.path.display()
+                );
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

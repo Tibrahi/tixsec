@@ -1,3 +1,23 @@
+# TIXSEC 0.1.7 Release Notes
+
+## Honest installation status and simulation visibility
+
+- System installation reports now describe verified installed/enabled state, including on
+  idempotent reinstalls, rather than whether each file changed in that run. Degraded installs
+  list failed protection gates and preserved pre-existing event records.
+- Unprivileged test sessions for system-wide installs are discoverable by the dashboard.
+  Their events, alerts, and incidents are explicitly labeled **SIMULATION** and remain
+  separate from production evidence.
+- Port-scan findings now require directly process-attributed pending TCP connection attempts;
+  established browser connections and unattributed system-wide socket sets no longer trigger
+  the scan rule.
+- Evidence-chain full and incremental updates now serialize against the same file lock and
+  reconcile concurrent writers, preventing duplicate chain records from SENTINEL and CLI
+  activity racing.
+- Beaconing detection now counts newly appearing, directly attributed TCP connections rather
+  than repeated snapshots of one long-lived connection.
+- Starting a test after a completed/logged-out session creates a fresh isolated session.
+
 # TIXSEC 0.1.6 Release Notes
 
 ## Local time, live history, and home-directory monitoring

@@ -320,7 +320,7 @@ impl Default for RuleSet {
                 DetectionRule {
                     id: "TIXSEC-NET-002".to_owned(),
                     name: "Possible port scan".to_owned(),
-                    version: 1,
+                    version: 2,
                     severity: Severity::High,
                     category: "network_policy".to_owned(),
                     operation: "port_scan_pattern".to_owned(),
@@ -329,7 +329,7 @@ impl Default for RuleSet {
                     threshold: 1,
                     window_seconds: 0,
                     group_by: None,
-                    reason: "One actor connected to many distinct remote endpoints in a short period".to_owned(),
+                    reason: "One directly attributed process had at least ten pending TCP connection attempts to distinct endpoints in one observation".to_owned(),
                 },
                 DetectionRule {
                     id: "TIXSEC-NET-003".to_owned(),
@@ -423,7 +423,27 @@ impl Default for RuleSet {
 impl RuleSet {
     pub fn initialize(path: &Path) -> Result<Self> {
         if path.exists() {
-            return Self::load(path);
+            let mut rules = Self::load(path)?;
+            let current = Self::default()
+                .rules
+                .into_iter()
+                .find(|rule| rule.id == "TIXSEC-NET-002")
+                .expect("built-in port-scan rule must exist");
+            if let Some(existing) = rules.rules.iter_mut().find(|rule| rule.id == current.id) {
+                if existing.version == 1
+                    && existing.reason
+                        == "One actor connected to many distinct remote endpoints in a short period"
+                {
+                    let effective_uid =
+                        crate::core::storage::current_effective_uid()?.unwrap_or_default();
+                    if rule_migration_allowed(path, effective_uid) {
+                        existing.version = current.version;
+                        existing.reason = current.reason;
+                        write_private_atomic(path, &rules.render())?;
+                    }
+                }
+            }
+            return Ok(rules);
         }
         let rules = Self::default();
         write_private_atomic(path, &rules.render())?;
@@ -667,6 +687,10 @@ pub struct DetectionFinding {
     pub finding_key: String,
 }
 
+fn rule_migration_allowed(path: &Path, effective_uid: u32) -> bool {
+    !path.starts_with(crate::core::storage::SYSTEM_STATE_ROOT) || effective_uid == 0
+}
+
 fn rule_matches(rule: &DetectionRule, record: &EventRecord) -> bool {
     if record.category != rule.category || record.operation != rule.operation {
         return false;
@@ -769,6 +793,58 @@ mod tests {
     fn default_rules_round_trip() {
         let rules = RuleSet::default();
         assert_eq!(RuleSet::parse(&rules.render()).unwrap(), rules);
+    }
+
+    #[test]
+    fn initialize_migrates_only_legacy_builtin_port_scan_rule() {
+        let path = std::env::temp_dir().join(format!(
+            "tixsec-rules-migration-{}-{}.conf",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        let mut legacy = RuleSet::default();
+        let port_scan = legacy
+            .rules
+            .iter_mut()
+            .find(|rule| rule.id == "TIXSEC-NET-002")
+            .expect("built-in port-scan rule must exist");
+        port_scan.version = 1;
+        port_scan.threshold = 17;
+        port_scan.reason =
+            "One actor connected to many distinct remote endpoints in a short period".to_owned();
+        write_private_atomic(&path, &legacy.render()).expect("legacy rules must be stored");
+
+        let migrated = RuleSet::initialize(&path).expect("legacy rule must migrate");
+        let port_scan = migrated
+            .rules
+            .iter()
+            .find(|rule| rule.id == "TIXSEC-NET-002")
+            .expect("migrated port-scan rule must exist");
+        assert_eq!(port_scan.version, 2);
+        assert_eq!(port_scan.threshold, 17);
+        assert!(port_scan.reason.contains("pending TCP connection attempts"));
+        assert_eq!(migrated.rules.len(), legacy.rules.len());
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn system_rule_migration_is_deferred_for_unprivileged_readers() {
+        assert!(!rule_migration_allowed(
+            Path::new("/var/lib/tixsec/config/rules.conf"),
+            1000
+        ));
+        assert!(rule_migration_allowed(
+            Path::new("/var/lib/tixsec/config/rules.conf"),
+            0
+        ));
+        assert!(rule_migration_allowed(
+            Path::new("/home/user/state/rules.conf"),
+            1000
+        ));
     }
 
     #[test]

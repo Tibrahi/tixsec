@@ -5,12 +5,34 @@ use crate::core::sha256::sha256_hex;
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CHAIN_FORMAT: &str = "tixsec-evidence-chain-v1";
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const MANIFEST_FORMAT: &str = "tixsec-evidence-export-v1";
+const LOCK_SH: i32 = 1;
+const LOCK_EX: i32 = 2;
+
+#[cfg(unix)]
+extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+}
+
+#[cfg(unix)]
+fn lock_chain_file(file: &fs::File, operation: i32) -> Result<()> {
+    if unsafe { flock(file.as_raw_fd(), operation) } != 0 {
+        return Err(Error::storage("failed to lock evidence chain"));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn lock_chain_file(_file: &fs::File, _operation: i32) -> Result<()> {
+    Ok(())
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChainEntry {
@@ -117,17 +139,8 @@ impl EvidenceChain {
             fs::create_dir_all(parent)
                 .map_err(|error| Error::io("failed to create evidence chain directory", error))?;
         }
-        if !self.path.exists() {
-            let mut options = OpenOptions::new();
-            options.create(true).append(true);
-            crate::platform::apply_file_mode(
-                &mut options,
-                crate::core::storage::file_mode_for(&self.path, 0o600),
-            );
-            options
-                .open(&self.path)
-                .map_err(|error| Error::io("failed to create evidence chain", error))?;
-        }
+        let mut file = open_chain_for_update(&self.path)?;
+        lock_chain_file(&file, LOCK_EX)?;
         let mut entries = read_chain_entries(&self.path)?;
         let mut issues = Vec::new();
         validate_chain(&entries, &mut issues);
@@ -137,12 +150,7 @@ impl EvidenceChain {
                 issues.join("; ")
             )));
         }
-        if entries.len() > records.len() {
-            return Err(Error::storage(
-                "evidence chain contains records missing from the event store",
-            ));
-        }
-        for (index, entry) in entries.iter().enumerate() {
+        for (index, entry) in entries.iter().take(records.len()).enumerate() {
             verify_entry_matches_record(entry, &records[index], &mut issues);
         }
         if !issues.is_empty() {
@@ -151,16 +159,10 @@ impl EvidenceChain {
                 issues.join("; ")
             )));
         }
+        if entries.len() > records.len() {
+            return Ok(0);
+        }
         let mut appended = 0u64;
-        let mut options = OpenOptions::new();
-        options.create(true).append(true);
-        crate::platform::apply_file_mode(
-            &mut options,
-            crate::core::storage::file_mode_for(&self.path, 0o600),
-        );
-        let mut file = options
-            .open(&self.path)
-            .map_err(|error| Error::io("failed to open evidence chain for append", error))?;
         let mut buffer = String::new();
         let mut pending = 0usize;
         for record in &records[entries.len()..] {
@@ -210,6 +212,7 @@ impl EvidenceChain {
         }
         let mut file = fs::File::open(&self.path)
             .map_err(|error| Error::io("failed to open evidence chain", error))?;
+        lock_chain_file(&file, LOCK_SH)?;
         let length = file
             .metadata()
             .map(|metadata| metadata.len())
@@ -237,7 +240,7 @@ impl EvidenceChain {
         &self,
         records: &[EventRecord],
         first_chain_sequence: u64,
-        mut previous_hash: String,
+        previous_hash: String,
     ) -> Result<(u64, String)> {
         if records.is_empty() {
             return Ok((0, previous_hash));
@@ -246,9 +249,57 @@ impl EvidenceChain {
             fs::create_dir_all(parent)
                 .map_err(|error| Error::io("failed to create evidence chain directory", error))?;
         }
+        let mut file = open_chain_for_update(&self.path)?;
+        lock_chain_file(&file, LOCK_EX)?;
+        let mut entries = read_chain_entries(&self.path)?;
+        let mut issues = Vec::new();
+        validate_chain(&entries, &mut issues);
+        if !issues.is_empty() {
+            return Err(Error::storage(format!(
+                "existing evidence chain is invalid: {}",
+                issues.join("; ")
+            )));
+        }
+        if entries.len() as u64 + 1 < first_chain_sequence {
+            return Err(Error::storage(
+                "evidence chain changed unexpectedly before incremental append",
+            ));
+        }
+        let current_count = entries.len() as u64;
+        let current_hash = entries
+            .last()
+            .map(|entry| entry.record_hash.clone())
+            .unwrap_or_else(|| GENESIS_HASH.to_owned());
+        if current_count + 1 == first_chain_sequence && current_hash != previous_hash {
+            return Err(Error::storage(
+                "evidence chain tail changed before incremental append",
+            ));
+        }
+        let last_event_sequence = entries
+            .last()
+            .map(|entry| entry.event_sequence)
+            .unwrap_or(0);
+        let new_records = records
+            .iter()
+            .filter(|record| record.sequence > last_event_sequence)
+            .collect::<Vec<_>>();
+        if new_records.is_empty() {
+            return Ok((current_count, current_hash));
+        }
+        if last_event_sequence > 0
+            && new_records
+                .first()
+                .map(|record| record.sequence != last_event_sequence + 1)
+                .unwrap_or(false)
+        {
+            return Err(Error::storage(
+                "incremental evidence records do not continue the current chain tail",
+            ));
+        }
+        let mut previous_hash = current_hash;
         let mut buffer = String::new();
-        for (index, record) in records.iter().enumerate() {
-            let chain_sequence = first_chain_sequence + index as u64;
+        for record in new_records {
+            let chain_sequence = entries.len() as u64 + 1;
             let event_line_sha256 = sha256_hex(record.render_line().as_bytes());
             let mut entry = ChainEntry {
                 chain_sequence,
@@ -264,21 +315,13 @@ impl EvidenceChain {
             previous_hash = entry.record_hash.clone();
             buffer.push_str(&entry.render_line());
             buffer.push('\n');
+            entries.push(entry);
         }
-        let mut options = OpenOptions::new();
-        options.create(true).append(true);
-        crate::platform::apply_file_mode(
-            &mut options,
-            crate::core::storage::file_mode_for(&self.path, 0o600),
-        );
-        let mut file = options
-            .open(&self.path)
-            .map_err(|error| Error::io("failed to open evidence chain for append", error))?;
         file.write_all(buffer.as_bytes())
             .map_err(|error| Error::io("failed to append evidence chain records", error))?;
         file.sync_all()
             .map_err(|error| Error::io("failed to flush evidence chain records", error))?;
-        Ok((records.len() as u64, previous_hash))
+        Ok((entries.len() as u64, previous_hash))
     }
 
     pub fn verify(&self, records: &[EventRecord]) -> Result<EvidenceVerificationReport> {
@@ -290,7 +333,7 @@ impl EvidenceChain {
         records: &[EventRecord],
         retention_start_sequence: u64,
     ) -> Result<EvidenceVerificationReport> {
-        let entries = read_chain_entries(&self.path)?;
+        let entries = read_chain_entries_locked(&self.path)?;
         let mut issues = Vec::new();
         let mut chain_continuity_valid = true;
         for issue in chain_validation_issues(&entries) {
@@ -374,6 +417,28 @@ fn read_chain_entries(path: &Path) -> Result<Vec<ChainEntry>> {
         entries.push(entry);
     }
     Ok(entries)
+}
+
+fn open_chain_for_update(path: &Path) -> Result<fs::File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).append(true);
+    crate::platform::apply_file_mode(
+        &mut options,
+        crate::core::storage::file_mode_for(path, 0o600),
+    );
+    options
+        .open(path)
+        .map_err(|error| Error::io("failed to open evidence chain for update", error))
+}
+
+fn read_chain_entries_locked(path: &Path) -> Result<Vec<ChainEntry>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let file = fs::File::open(path)
+        .map_err(|error| Error::io("failed to open evidence chain for verification", error))?;
+    lock_chain_file(&file, LOCK_SH)?;
+    read_chain_entries(path)
 }
 
 fn validate_chain(entries: &[ChainEntry], issues: &mut Vec<String>) {
@@ -627,14 +692,67 @@ mod tests {
 
         store.append(input(4)).unwrap();
         let all = store.read_all().unwrap();
-        let (appended, new_hash) = chain
+        let (synced_count, new_hash) = chain
             .append_records(&all[3..], count + 1, hash.clone())
             .unwrap();
-        assert_eq!(appended, 1);
+        assert_eq!(synced_count, 4);
         let (new_count, tail_hash) = chain.tail_state().unwrap();
         assert_eq!(new_count, 4);
         assert_eq!(tail_hash, new_hash);
         assert!(chain.verify(&all).unwrap().valid());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concurrent_full_and_incremental_syncs_do_not_duplicate_chain_entries() {
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-evidence-concurrent-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let events_path = root.join("events.log");
+        let chain_path = root.join("chain.log");
+        let mut store = EventStore::open(&events_path).unwrap();
+        for index in 1..=3 {
+            store.append(input(index)).unwrap();
+        }
+        let chain = std::sync::Arc::new(EvidenceChain::new(chain_path.clone()));
+        let initial = store.read_all().unwrap();
+        chain.sync(&initial).unwrap();
+        let (initial_count, initial_hash) = chain.tail_state().unwrap();
+        for index in 4..=8 {
+            store.append(input(index)).unwrap();
+        }
+        let all = store.read_all().unwrap();
+        let incremental_records = all[3..].to_vec();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let full_chain = std::sync::Arc::clone(&chain);
+        let full_barrier = std::sync::Arc::clone(&barrier);
+        let full_records = all.clone();
+        let full_sync = std::thread::spawn(move || {
+            full_barrier.wait();
+            full_chain.sync(&full_records).unwrap();
+        });
+        let incremental_chain = std::sync::Arc::clone(&chain);
+        let incremental_barrier = std::sync::Arc::clone(&barrier);
+        let incremental_sync = std::thread::spawn(move || {
+            incremental_barrier.wait();
+            incremental_chain
+                .append_records(&incremental_records, initial_count + 1, initial_hash)
+                .unwrap();
+        });
+        barrier.wait();
+        full_sync.join().unwrap();
+        incremental_sync.join().unwrap();
+
+        let current_records = store.read_all().unwrap();
+        let report = chain.verify(&current_records).unwrap();
+        assert!(report.valid(), "{}", report.issues.join("; "));
+        assert_eq!(report.chain_records, current_records.len() as u64);
         let _ = fs::remove_dir_all(root);
     }
 }

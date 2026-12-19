@@ -205,14 +205,15 @@ pub fn update_devices(
 pub fn detect_port_scan(observations: &[NetworkObservation]) -> Vec<(String, String)> {
     let mut by_actor: BTreeMap<String, HashSet<(String, u16)>> = BTreeMap::new();
     for observation in observations {
-        let actor = if observation.process_associations.is_empty() {
-            format!("uid:{}", observation.uid.unwrap_or(0))
-        } else {
-            observation.process_associations.join(",")
-        };
-        if observation.remote_port == 0 {
+        if observation.protocol != "tcp"
+            || !matches!(observation.state.as_str(), "SYN_SENT" | "SYN_RECV")
+            || observation.process_associations.is_empty()
+            || observation.association_quality != "proc_fd_socket_inode_direct_observation"
+            || observation.remote_port == 0
+        {
             continue;
         }
+        let actor = observation.process_associations.join(",");
         by_actor
             .entry(actor)
             .or_default()
@@ -237,18 +238,45 @@ pub fn detect_port_scan(observations: &[NetworkObservation]) -> Vec<(String, Str
 pub fn detect_beaconing(
     observations: &[NetworkObservation],
     history: &mut BTreeMap<String, Vec<u64>>,
+    previous_connections: &mut HashSet<String>,
     now: u64,
 ) -> Vec<(String, String)> {
     let mut findings = Vec::new();
+    let mut current_connections = HashSet::new();
+    let mut new_connections = BTreeMap::new();
     for observation in observations {
-        if observation.remote_port == 0 || observation.remote_address == "0.0.0.0" {
+        if observation.protocol != "tcp"
+            || observation.state != "ESTABLISHED"
+            || observation.remote_port == 0
+            || observation.remote_address == "0.0.0.0"
+            || observation.remote_address == "127.0.0.1"
+            || observation.remote_address.starts_with("127.")
+            || observation.remote_address == "::1"
+            || observation.process_associations.is_empty()
+            || observation.association_quality != "proc_fd_socket_inode_direct_observation"
+        {
             continue;
         }
-        let key = format!("{}:{}", observation.remote_address, observation.remote_port);
+        let actor = observation.process_associations.join(",");
+        let key = format!(
+            "{actor}|{}:{}",
+            observation.remote_address, observation.remote_port
+        );
+        let connection = format!(
+            "{key}|{}:{}",
+            observation.local_address, observation.local_port
+        );
+        current_connections.insert(connection.clone());
+        if !previous_connections.contains(&connection) {
+            new_connections.insert(connection, key);
+        }
+    }
+    for (_, key) in new_connections {
         let times = history.entry(key.clone()).or_default();
         if times.last().copied() != Some(now) {
             times.push(now);
         }
+        times.retain(|observed| now.saturating_sub(*observed) <= 600);
         if times.len() > 12 {
             let excess = times.len() - 12;
             times.drain(0..excess);
@@ -275,6 +303,13 @@ pub fn detect_beaconing(
             }
         }
     }
+    *previous_connections = current_connections;
+    history.retain(|_, times| {
+        times
+            .last()
+            .map(|observed| now.saturating_sub(*observed) <= 600)
+            .unwrap_or(false)
+    });
     findings
 }
 
@@ -294,22 +329,47 @@ mod tests {
             local_port: 50000,
             remote_address: remote.to_owned(),
             remote_port: port,
-            state: "01".to_owned(),
+            state: "ESTABLISHED".to_owned(),
             uid: Some(1000),
             inode: Some(1),
             process_associations: vec!["pid:42".to_owned()],
-            association_quality: "test".to_owned(),
+            association_quality: "proc_fd_socket_inode_direct_observation".to_owned(),
         }
     }
 
     #[test]
     fn port_scan_pattern_is_detected() {
         let observations = (1..=12)
-            .map(|port| observation("10.0.0.9", 1000 + port))
+            .map(|host| {
+                let mut observation = observation(&format!("10.0.0.{host}"), 443);
+                observation.state = "SYN_SENT".to_owned();
+                observation.association_quality =
+                    "proc_fd_socket_inode_direct_observation".to_owned();
+                observation
+            })
             .collect::<Vec<_>>();
         let findings = detect_port_scan(&observations);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].0, "port_scan_pattern");
+    }
+
+    #[test]
+    fn established_and_unattributed_connections_are_not_port_scan_evidence() {
+        let established = (1..=40)
+            .map(|host| observation(&format!("203.0.113.{host}"), 443))
+            .collect::<Vec<_>>();
+        assert!(detect_port_scan(&established).is_empty());
+
+        let unattributed = (1..=40)
+            .map(|host| {
+                let mut observation = observation(&format!("203.0.113.{host}"), 443);
+                observation.state = "SYN_SENT".to_owned();
+                observation.association_quality = "no_matching_proc_fd_socket_inode".to_owned();
+                observation.process_associations.clear();
+                observation
+            })
+            .collect::<Vec<_>>();
+        assert!(detect_port_scan(&unattributed).is_empty());
     }
 
     #[test]
@@ -333,9 +393,16 @@ mod tests {
     #[test]
     fn beaconing_is_detected_for_regular_intervals() {
         let mut history = BTreeMap::new();
-        let observations = vec![observation("203.0.113.5", 443)];
+        let mut previous_connections = HashSet::new();
         for tick in 0..5 {
-            let findings = detect_beaconing(&observations, &mut history, 1000 + tick * 30);
+            let mut connection = observation("203.0.113.5", 443);
+            connection.local_port = 50000 + tick as u16;
+            let findings = detect_beaconing(
+                &[connection],
+                &mut history,
+                &mut previous_connections,
+                1000 + tick * 30,
+            );
             if tick < 3 {
                 assert!(findings.is_empty());
             } else {
@@ -344,6 +411,22 @@ mod tests {
                     .any(|(operation, _)| operation == "beaconing_pattern"));
                 break;
             }
+        }
+    }
+
+    #[test]
+    fn persistent_socket_samples_do_not_create_beaconing_alerts() {
+        let mut history = BTreeMap::new();
+        let mut previous_connections = HashSet::new();
+        let connection = observation("203.0.113.5", 443);
+        for tick in 0..20 {
+            assert!(detect_beaconing(
+                &[connection.clone()],
+                &mut history,
+                &mut previous_connections,
+                1000 + tick * 30,
+            )
+            .is_empty());
         }
     }
 }

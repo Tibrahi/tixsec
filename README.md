@@ -18,19 +18,21 @@ background engine named **SENTINEL**. It is local-first, deterministic, and evid
 
 ### Current status
 
-- **Complete:** native Rust foundation, SENTINEL engine, native platform collectors, evidence chain,
-  deterministic detection and correlation, incident lifecycle, reversible containment,
-  native service integration, terminal administration, self-tests, packaging, and
-  responsive native dashboard.
+- **Implemented:** native Rust foundation, SENTINEL engine, Linux collectors, evidence chain,
+  deterministic detection and correlation, incident lifecycle, approved response actions,
+  Linux service integration, terminal administration, self-tests, packaging, and responsive
+  native dashboard. A running engine does not mean protection is active; inspect
+  `tixsec status` and `tixsec protect gates` on the installed machine.
 - **Dashboard:** responsive native X11 dashboard with DPI-aware layout, live resize,
   scrolling, Overview, History, Incidents, Profile, and Settings pages, plus a consistent
   box model for card padding, margins, radii, shadows, and panel spacing.
 - **Isolation:** `tixsec test login`, `test file`, `test logout`, `test stop`, and
   `test show` use isolated runtime storage and never modify production records.
-- **Security controls:** operator re-authentication through native OS authentication,
-  logind lifecycle signals, file/startup/network baselines, malicious-file indicators,
-  attempt analysis, privilege-change monitoring, passive network discovery, and reversible
-  network blocking.
+- **Security controls:** logind lifecycle signals, file/startup/network baselines,
+  malicious-file indicators, attempt analysis, privilege-change monitoring, passive network
+  discovery, and explicitly approved reversible process/network actions where OS permissions
+  allow. Automatic enforcement and general full-device control are not implemented. Native
+  operator re-authentication remains pending.
 - **Platforms:** native Rust targets Linux, Windows, and macOS. Platform modules, service
   definitions, and installers are included for all three; Linux systemd integration is the
   most complete runtime, while Windows and macOS runtime validation remains on the roadmap.
@@ -82,6 +84,10 @@ On Linux, the installer writes:
 - `/usr/bin/tixsec` — compatibility link so `tixsec` and `sudo tixsec` resolve
 - `/etc/systemd/system/tixsec-sentinel.service` — systemd unit
 - `/var/lib/tixsec` — readable system state
+
+Install and upgrade preserve existing configuration, evidence, events, and incidents; they do
+not reset `/var/lib/tixsec`. The installer reports the records currently present so an upgrade
+is not mistaken for a clean application state.
 
 After installation, refresh the shell command cache if needed:
 

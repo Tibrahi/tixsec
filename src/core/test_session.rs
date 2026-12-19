@@ -102,6 +102,13 @@ pub fn session_dir(paths: &StatePaths) -> PathBuf {
     paths.root.join(TEST_SESSION_DIR)
 }
 
+pub fn isolated_user_paths(uid: u32) -> StatePaths {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    crate::core::storage::from_explicit_root(runtime.join(format!("tixsec-test-{uid}")))
+}
+
 pub fn meta_path(paths: &StatePaths) -> PathBuf {
     session_dir(paths).join("session.meta")
 }
@@ -145,12 +152,19 @@ pub fn save(paths: &StatePaths, session: &TestSession) -> Result<()> {
 
 pub fn start(paths: &StatePaths, mode: &str) -> Result<TestSession> {
     if let Some(existing) = load(paths)? {
-        return Ok(existing);
+        if matches!(existing.state.as_str(), "active" | "logged_in") {
+            return Ok(existing);
+        }
+        stop(paths)?;
     }
     ensure_dir(&session_dir(paths))?;
     let now = unix_now()?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
     let session = TestSession {
-        session_id: format!("TEST-{now}-{}", std::process::id()),
+        session_id: format!("TEST-{now}-{}-{nonce}", std::process::id()),
         started_unix: now,
         mode: mode.to_owned(),
         pid: std::process::id(),
@@ -336,6 +350,19 @@ mod tests {
         assert!(stop(&paths).unwrap());
         assert!(!is_active(&paths));
         assert!(!stop(&paths).unwrap());
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn starting_after_logout_creates_a_fresh_active_session() {
+        let paths = temp_paths("restart-after-logout");
+        let first = start(&paths, "login").unwrap();
+        logout(&paths).unwrap();
+        let second = start(&paths, "file").unwrap();
+        assert_ne!(first.session_id, second.session_id);
+        assert_eq!(second.mode, "file");
+        assert!(is_active(&paths));
+        stop(&paths).unwrap();
         let _ = fs::remove_dir_all(&paths.root);
     }
 

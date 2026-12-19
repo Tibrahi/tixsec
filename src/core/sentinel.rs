@@ -276,6 +276,7 @@ pub struct SentinelEngine {
     previous_mounts: Option<Vec<String>>,
     known_device_events: HashSet<String>,
     network_beacon_history: BTreeMap<String, Vec<u64>>,
+    previous_network_connections: HashSet<String>,
     previous_network_counters: Option<NetworkCounters>,
     previous_network_counters_unix: u64,
     known_attempt_patterns: HashSet<String>,
@@ -331,6 +332,7 @@ impl SentinelEngine {
             previous_mounts: None,
             known_device_events: HashSet::new(),
             network_beacon_history: BTreeMap::new(),
+            previous_network_connections: HashSet::new(),
             previous_network_counters: None,
             previous_network_counters_unix: 0,
             known_attempt_patterns: HashSet::new(),
@@ -590,12 +592,12 @@ impl SentinelEngine {
             return self.sync_evidence_chain();
         }
         let first_chain_sequence = self.chain_last_event_sequence + 1;
-        let (appended, new_hash) = chain.append_records(
+        let (synced_count, new_hash) = chain.append_records(
             &new_records,
             first_chain_sequence,
             self.chain_last_hash.clone(),
         )?;
-        self.chain_last_event_sequence += appended;
+        self.chain_last_event_sequence = synced_count;
         self.chain_last_hash = new_hash;
         Ok(())
     }
@@ -1078,9 +1080,12 @@ impl SentinelEngine {
                 })?;
             }
         }
-        for (operation, detail) in
-            detect_beaconing(&observations.network, &mut self.network_beacon_history, now)
-        {
+        for (operation, detail) in detect_beaconing(
+            &observations.network,
+            &mut self.network_beacon_history,
+            &mut self.previous_network_connections,
+            now,
+        ) {
             self.append_event(EventInput {
                 category: "network_policy".to_owned(),
                 source: "tixsec:network-monitor".to_owned(),

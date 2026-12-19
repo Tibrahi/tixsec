@@ -124,14 +124,8 @@ impl ServiceManager {
         let result = (|| -> Result<ServiceInstallReport> {
             initialize_system_state(&state_paths)?;
             let installed_binary = Path::new(INSTALLED_BINARY_PATH);
-            let binary_changed =
-                replace_or_verify_binary(installed_binary, source_bytes, replace, 0o750)?;
-            let cli_changed = replace_or_verify_binary(
-                Path::new(INSTALLED_CLI_PATH),
-                source_bytes,
-                replace,
-                0o755,
-            )?;
+            replace_or_verify_binary(installed_binary, source_bytes, replace, 0o750)?;
+            replace_or_verify_binary(Path::new(INSTALLED_CLI_PATH), source_bytes, replace, 0o755)?;
             if Path::new("/usr/bin").is_dir() {
                 let _ = replace_or_verify_symlink(
                     Path::new(INSTALLED_COMPAT_CLI_PATH),
@@ -141,17 +135,17 @@ impl ServiceManager {
             }
             let expected_unit = Self::unit_definition();
             let unit_path = Path::new(SYSTEM_UNIT_PATH);
-            let unit_changed = replace_or_verify_text(unit_path, &expected_unit, replace)?;
+            replace_or_verify_text(unit_path, &expected_unit, replace)?;
             let enable_path = Path::new(ENABLE_LINK_PATH);
-            let enabled_changed = enable_unit(unit_path, enable_path, replace)?;
+            enable_unit(unit_path, enable_path, replace)?;
             let mut report = ServiceInstallReport::partial(
-                binary_changed,
-                cli_changed,
-                unit_changed,
-                enabled_changed,
+                installed_binary.is_file(),
+                Path::new(INSTALLED_CLI_PATH).is_file(),
+                unit_path.is_file(),
+                fs::read_link(enable_path)
+                    .map(|target| target == unit_path)
+                    .unwrap_or(false),
             );
-            report.binary_installed = true;
-            report.cli_installed = true;
 
             let mut manager = SystemdClient::connect_manager()?;
             service_touched = true;

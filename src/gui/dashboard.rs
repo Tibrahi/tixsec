@@ -1093,7 +1093,8 @@ impl DashboardSnapshot {
         let config = Config::load(&application.paths().config).ok();
         let machine_profile = MachineProfile::load(&application.paths().profile).ok();
         let administrator_profile = application.administrator_profile().ok();
-        let test_session_active = test_session_active(&root);
+        let test_paths = active_test_paths(application.paths());
+        let test_session_active = test_paths.is_some();
         let status = match application.status() {
             Ok(status) => status,
             Err(error) => {
@@ -1134,11 +1135,13 @@ impl DashboardSnapshot {
                 };
             }
         };
-        let event_path = if test_session_active {
-            root.join("runtime/test-session/events.log")
-        } else {
-            application.paths().events.clone()
-        };
+        let event_path = test_paths
+            .as_ref()
+            .map(|paths| paths.events.clone())
+            .unwrap_or_else(|| application.paths().events.clone());
+        let test_event_status = test_session_active
+            .then(|| EventStore::verify_read_only(&event_path).ok())
+            .flatten();
         let current_last_sequence = status.sentinel.event_last_sequence;
         let previous = match previous {
             Some(previous)
@@ -1191,11 +1194,10 @@ impl DashboardSnapshot {
             }
         };
         let tail_events = read_tail_events(&event_path, 1_048_576);
-        let incident_root = if test_session_active {
-            root.join("runtime/test-session")
-        } else {
-            root.clone()
-        };
+        let incident_root = test_paths
+            .as_ref()
+            .map(crate::core::test_session::session_dir)
+            .unwrap_or_else(|| root.clone());
         let incident_records = IncidentStore::new(&incident_root)
             .list()
             .unwrap_or_default();
@@ -1212,7 +1214,11 @@ impl DashboardSnapshot {
                 id: incident.incident_id,
                 status_label: result_label(incident.status.label()),
                 severity_label: result_label(&incident.severity),
-                title: rule_label(&incident.rule_id),
+                title: if test_session_active {
+                    format!("SIMULATION · {}", rule_label(&incident.rule_id))
+                } else {
+                    rule_label(&incident.rule_id)
+                },
                 summary: rule_reason(&incident.rule_id)
                     .map(str::to_owned)
                     .unwrap_or(incident.summary),
@@ -1274,8 +1280,21 @@ impl DashboardSnapshot {
             gate_summary,
             engine_running: status.sentinel.running,
             engine_reason: status.sentinel.reason.clone(),
-            event_count,
-            last_event_sequence: status.sentinel.event_last_sequence,
+            event_count: if test_session_active {
+                test_event_status
+                    .as_ref()
+                    .map(|status| status.record_count as usize)
+                    .unwrap_or(0)
+            } else {
+                event_count
+            },
+            last_event_sequence: if test_session_active {
+                test_event_status
+                    .as_ref()
+                    .and_then(|status| status.last_sequence)
+            } else {
+                status.sentinel.event_last_sequence
+            },
             incident_count: incidents.len(),
             open_incident_count,
             state_dir,
@@ -1331,14 +1350,33 @@ impl DashboardSnapshot {
     }
 }
 
-fn test_session_active(root: &Path) -> bool {
-    let path = root.join("runtime/test-session/session.meta");
-    match std::fs::read_to_string(path) {
-        Ok(text) => text
-            .lines()
-            .any(|line| matches!(line.trim(), "state = active" | "state = logged_in")),
-        Err(_) => false,
+fn active_test_paths(
+    paths: &crate::core::storage::StatePaths,
+) -> Option<crate::core::storage::StatePaths> {
+    let isolated = if paths.root == Path::new(crate::core::storage::SYSTEM_STATE_ROOT) {
+        crate::core::storage::current_effective_uid()
+            .ok()
+            .flatten()
+            .map(crate::core::test_session::isolated_user_paths)
+    } else {
+        None
+    };
+    active_test_paths_from(paths, isolated.as_ref())
+}
+
+fn active_test_paths_from(
+    paths: &crate::core::storage::StatePaths,
+    isolated: Option<&crate::core::storage::StatePaths>,
+) -> Option<crate::core::storage::StatePaths> {
+    if crate::core::test_session::is_active(paths) {
+        return Some(paths.clone());
     }
+    if paths.root != Path::new(crate::core::storage::SYSTEM_STATE_ROOT) {
+        return None;
+    }
+    isolated
+        .filter(|isolated| crate::core::test_session::is_active(isolated))
+        .cloned()
 }
 
 struct TailEvent {
@@ -1355,18 +1393,30 @@ struct TailEvent {
 }
 
 fn event_summary(event: &TailEvent) -> EventSummary {
+    let title = event_title(&event.category, &event.operation, &event.result);
     EventSummary {
         sequence: event.sequence,
         category: event.category.clone(),
-        title: event_title(&event.category, &event.operation, &event.result),
-        description: event_description(
-            &event.category,
-            &event.operation,
-            &event.result,
-            &event.actor,
-            &event.resource,
-            &event.original,
-        ),
+        title: if event.source == "test-session" {
+            format!("SIMULATION · {title}")
+        } else {
+            title
+        },
+        description: {
+            let description = event_description(
+                &event.category,
+                &event.operation,
+                &event.result,
+                &event.actor,
+                &event.resource,
+                &event.original,
+            );
+            if event.source == "test-session" {
+                format!("{description} Simulation only; not production evidence.")
+            } else {
+                description
+            }
+        },
         category_label: category_label(&event.category),
         operation_label: operation_label(&event.operation),
         result_label: if event.category == "correlation" {
@@ -1795,9 +1845,9 @@ fn render_footer(
     let size = layout.font(12);
     let text_y = y + (layout.footer_h - size as i32) / 2;
     let left = if snapshot.test_session_active {
-        "Test session active: simulated data only. TIXSEC keeps protecting when closed."
+        "SIMULATION data only; production records stay separate."
     } else {
-        "TIXSEC keeps protecting this computer when this window is closed."
+        "Dashboard closes independently; check the protection state shown above."
     };
     let shortcuts = if layout.width >= 1000 {
         "1-5 Sections  |  T Theme  |  E Device ID  |  R Refresh  |  Q Close"
@@ -1842,8 +1892,18 @@ fn render_overview(
     canvas.set_clip(viewport.x, viewport.y, viewport.width, viewport.height);
     let cards = overview.cards;
     draw_protection_card(canvas, atlas, icons, cards[0], snapshot, palette, layout);
-    let engine_subtitle = if snapshot.engine_running {
-        "Background protection".to_owned()
+    let engine_subtitle = if snapshot.test_session_active {
+        "Test view; engine runs separately".to_owned()
+    } else if snapshot.engine_running
+        && !snapshot
+            .config
+            .as_ref()
+            .map(|config| config.protection_enabled)
+            .unwrap_or(false)
+    {
+        "Monitoring only; protection disabled".to_owned()
+    } else if snapshot.engine_running {
+        "Collectors running; see protection gates".to_owned()
     } else {
         truncate_to_width(
             atlas,
@@ -4126,7 +4186,11 @@ fn format_count(value: usize) -> String {
 fn alert_summary(event: &TailEvent) -> AlertSummary {
     AlertSummary {
         sequence: event.sequence,
-        title: rule_label(&event.resource),
+        title: if event.source == "test-session" {
+            format!("SIMULATION · {}", rule_label(&event.resource))
+        } else {
+            rule_label(&event.resource)
+        },
         severity_label: result_label(&event.result),
         reason: event
             .original
@@ -4254,6 +4318,49 @@ fn read_tail_events(path: &Path, max_bytes: u64) -> Vec<TailEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_discovers_isolated_user_test_session() {
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-dashboard-test-session-{}-{}",
+            std::process::id(),
+            crate::core::time::local_time(0)
+                .map(|time| time.second)
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let system_paths = crate::core::storage::from_explicit_root(std::path::PathBuf::from(
+            crate::core::storage::SYSTEM_STATE_ROOT,
+        ));
+        let isolated = crate::core::storage::from_explicit_root(root.clone());
+        crate::core::test_session::start(&isolated, "file")
+            .expect("isolated test session must start");
+
+        let discovered = active_test_paths_from(&system_paths, Some(&isolated))
+            .expect("dashboard must discover isolated test session");
+        assert_eq!(discovered.root, root);
+
+        let _ = std::fs::remove_dir_all(discovered.root);
+    }
+
+    #[test]
+    fn simulated_dashboard_events_are_explicitly_labeled() {
+        let event = TailEvent {
+            sequence: 1,
+            category: "file_integrity".to_owned(),
+            source: "test-session".to_owned(),
+            collected_unix: 0,
+            actor: "test-session".to_owned(),
+            process: "unavailable".to_owned(),
+            resource: "test/example.txt".to_owned(),
+            operation: "file_content_changed".to_owned(),
+            result: "observed".to_owned(),
+            original: "simulated=true".to_owned(),
+        };
+        let summary = event_summary(&event);
+        assert!(summary.title.starts_with("SIMULATION ·"));
+        assert!(summary.description.contains("not production evidence"));
+    }
 
     #[test]
     fn count_and_date_formatting_are_stable() {

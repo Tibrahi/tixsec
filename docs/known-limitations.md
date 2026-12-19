@@ -3,18 +3,22 @@
 - Process and network observation are snapshot-based; short-lived activity can be missed.
 - Linux process-connector support is detected but event ingestion is not active.
 - Authentication text parsing supports OpenSSH `sshd`; binary `wtmp`/`btmp` ingestion starts from the latest 16 records.
-- Network policy evaluation is observation-only; network blocking is not implemented.
-- Enforcement supports reversible process containment only.
+- Network policy evaluation is observation-only. Response actions are limited to explicitly
+  approved reversible process containment and a verified single-address blackhole route; this
+  is not a stateful firewall or general full-device control.
 - Native GUI targets X11/XWayland and is read-only.
 - A local evidence chain cannot resist unrestricted root compromise.
-- Root service installation and reboot validation remain pending in the current non-root development session.
-- Protection is computed from mandatory gates: `ACTIVE` when all pass, otherwise `DEGRADED` with the failing gate reasons shown by `tixsec protect gates`.
+- Fresh-install, reboot-persistence, and rollback behavior require host-level verification on
+  the target Linux distribution; unit tests alone cannot establish deployment state.
+- Protection is computed from mandatory gates: `ACTIVE` when all pass, otherwise `DEGRADED` with the failing gate reasons shown by `tixsec protect gates`. A running SENTINEL process alone does not mean protection is active.
 
 ## Updated limitations after the responsive and domain-hardening pass
 
 - The native GUI targets X11/XWayland. Wayland-native rendering is still not implemented.
-- Windows and macOS implementations are still not present. The platform abstraction layer is not yet built.
-- Protection still reports `DEGRADED`, not `ACTIVE`, because privileged service installation/reboot validation, operator re-authentication, and cross-platform support remain incomplete.
+- Windows and macOS modules have not received full runtime validation; platform-specific
+  collectors and GUI features may be marked pending.
+- Protection is not guaranteed to be `ACTIVE`; each failed mandatory gate blocks the active
+  state and must be resolved on the target machine.
 - Native operator authentication (PAM, `LogonUserW`, macOS Authorization Services) is not wired yet; sensitive actions still rely on explicit `--yes` approval and policy checks.
 - OS suspend/resume is detected from `CLOCK_BOOTTIME` vs `CLOCK_MONOTONIC` gaps and session lock state from readable `/run/systemd/sessions` files. Direct logind D-Bus signal subscription is not implemented yet.
 - Passive network device discovery only sees devices in the local ARP/neighbor cache; no active probing is performed.
