@@ -62,7 +62,16 @@ pub struct SystemdClient {
 
 impl SystemdClient {
     pub fn connect_private() -> Result<Self> {
+        Self::ensure_available()?;
         Self::connect(Path::new("/run/systemd/private"))
+    }
+
+    pub fn ensure_available() -> Result<()> {
+        verify_systemd_manager(
+            Path::new("/run/systemd/system"),
+            Path::new("/run/systemd/private"),
+            std::fs::read_to_string("/proc/1/comm").ok().as_deref(),
+        )
     }
 
     #[cfg(test)]
@@ -72,12 +81,20 @@ impl SystemdClient {
 
     fn connect(socket_path: &Path) -> Result<Self> {
         if !socket_path.exists() {
-            return Err(Error::lifecycle(
-                "native systemd private interface is unavailable",
-            ));
+            return Err(Error::lifecycle(format!(
+                "native systemd private interface is unavailable: {} is missing",
+                socket_path.display()
+            )));
         }
-        let mut stream = UnixStream::connect(socket_path)
-            .map_err(|error| Error::io("failed to connect to systemd private interface", error))?;
+        let mut stream = UnixStream::connect(socket_path).map_err(|error| {
+            Error::io(
+                format!(
+                    "failed to connect to systemd private interface {}",
+                    socket_path.display()
+                ),
+                error,
+            )
+        })?;
         stream
             .set_read_timeout(Some(DBUS_TIMEOUT))
             .map_err(|error| Error::io("failed to set systemd response timeout", error))?;
@@ -239,6 +256,34 @@ impl SystemdClient {
             });
         }
     }
+}
+
+fn verify_systemd_manager(
+    system_dir: &Path,
+    socket_path: &Path,
+    pid1_comm: Option<&str>,
+) -> Result<()> {
+    if !system_dir.is_dir() {
+        return Err(Error::lifecycle(format!(
+            "systemd is not the active service manager: {} is missing",
+            system_dir.display()
+        )));
+    }
+    if !socket_path.exists() {
+        return Err(Error::lifecycle(format!(
+            "systemd private D-Bus socket is unavailable: {} is missing",
+            socket_path.display()
+        )));
+    }
+    if let Some(comm) = pid1_comm {
+        let comm = comm.trim();
+        if !comm.is_empty() && comm != "systemd" {
+            return Err(Error::lifecycle(format!(
+                "PID 1 is '{comm}', not systemd; native service management requires systemd as PID 1"
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn authenticate(stream: &mut UnixStream) -> Result<()> {
@@ -768,6 +813,49 @@ mod tests {
     fn systemd_string_body_is_aligned() {
         let body = encode_strings(&["tixsec-sentinel.service", "replace"]);
         assert_eq!(body.len() % 4, 0);
+    }
+
+    #[test]
+    fn systemd_availability_check_reports_exact_cause() {
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-systemd-check-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        let system_dir = root.join("system");
+        let socket_path = root.join("private");
+        assert!(
+            verify_systemd_manager(&system_dir, &socket_path, Some("systemd\n"))
+                .expect_err("missing system directory must fail")
+                .to_string()
+                .contains("not the active service manager")
+        );
+        std::fs::create_dir_all(&system_dir).expect("test system directory must exist");
+        assert!(
+            verify_systemd_manager(&system_dir, &socket_path, Some("systemd\n"))
+                .expect_err("missing private socket must fail")
+                .to_string()
+                .contains("private D-Bus socket is unavailable")
+        );
+        std::fs::write(&socket_path, b"").expect("test socket marker must exist");
+        assert!(
+            verify_systemd_manager(&system_dir, &socket_path, Some("init\n"))
+                .expect_err("non-systemd PID 1 must fail")
+                .to_string()
+                .contains("PID 1 is 'init', not systemd")
+        );
+        verify_systemd_manager(&system_dir, &socket_path, Some("systemd\n"))
+            .expect("valid systemd manager must pass");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[ignore = "requires a running local systemd manager"]
+    #[test]
+    fn real_systemd_manager_is_available() {
+        SystemdClient::ensure_available().expect("live systemd manager must be detected");
     }
 
     #[test]

@@ -18,6 +18,8 @@ use std::time::{Duration, SystemTime};
 
 pub const UNIT_NAME: &str = "tixsec-sentinel.service";
 const SYSTEM_UNIT_PATH: &str = "/etc/systemd/system/tixsec-sentinel.service";
+const ENABLE_LINK_PATH: &str =
+    "/etc/systemd/system/multi-user.target.wants/tixsec-sentinel.service";
 const INSTALLED_BINARY_PATH: &str = "/usr/local/sbin/tixsec";
 const INSTALLED_CLI_PATH: &str = "/usr/local/bin/tixsec";
 const INSTALLED_COMPAT_CLI_PATH: &str = "/usr/bin/tixsec";
@@ -66,6 +68,25 @@ pub struct ServiceStatus {
     pub engine_state: String,
 }
 
+#[derive(Debug)]
+enum PathSnapshot {
+    Absent,
+    File { bytes: Vec<u8>, mode: u32 },
+    Symlink { target: PathBuf },
+}
+
+#[derive(Debug)]
+struct InstallSnapshot {
+    state_root_existed: bool,
+    service_was_installed: bool,
+    service_was_running: bool,
+    service_binary: PathSnapshot,
+    cli_binary: PathSnapshot,
+    compat_link: PathSnapshot,
+    unit_file: PathSnapshot,
+    enable_link: PathSnapshot,
+}
+
 pub struct ServiceManager;
 
 impl ServiceManager {
@@ -96,49 +117,67 @@ impl ServiceManager {
             ));
         }
         require_root()?;
+        SystemdClient::ensure_available()?;
         let state_paths = from_explicit_root(PathBuf::from(SYSTEM_STATE_ROOT));
-        initialize_system_state(&state_paths)?;
-        let installed_binary = Path::new(INSTALLED_BINARY_PATH);
-        let binary_changed =
-            replace_or_verify_binary(installed_binary, source_bytes, replace, 0o750)?;
-        let cli_changed =
-            replace_or_verify_binary(Path::new(INSTALLED_CLI_PATH), source_bytes, replace, 0o755)?;
-        if Path::new("/usr/bin").is_dir() {
-            let _ = replace_or_verify_symlink(
-                Path::new(INSTALLED_COMPAT_CLI_PATH),
+        let snapshot = capture_install_snapshot(&state_paths)?;
+        let mut service_touched = false;
+        let result = (|| -> Result<ServiceInstallReport> {
+            initialize_system_state(&state_paths)?;
+            let installed_binary = Path::new(INSTALLED_BINARY_PATH);
+            let binary_changed =
+                replace_or_verify_binary(installed_binary, source_bytes, replace, 0o750)?;
+            let cli_changed = replace_or_verify_binary(
                 Path::new(INSTALLED_CLI_PATH),
+                source_bytes,
                 replace,
+                0o755,
+            )?;
+            if Path::new("/usr/bin").is_dir() {
+                let _ = replace_or_verify_symlink(
+                    Path::new(INSTALLED_COMPAT_CLI_PATH),
+                    Path::new(INSTALLED_CLI_PATH),
+                    replace,
+                )?;
+            }
+            let expected_unit = Self::unit_definition();
+            let unit_path = Path::new(SYSTEM_UNIT_PATH);
+            let unit_changed = replace_or_verify_text(unit_path, &expected_unit, replace)?;
+            let enable_path = Path::new(ENABLE_LINK_PATH);
+            let enabled_changed = enable_unit(unit_path, enable_path, replace)?;
+            let mut report = ServiceInstallReport::partial(
+                binary_changed,
+                cli_changed,
+                unit_changed,
+                enabled_changed,
             );
-        }
-        let expected_unit = Self::unit_definition();
-        let unit_path = Path::new(SYSTEM_UNIT_PATH);
-        let unit_changed = replace_or_verify_text(unit_path, &expected_unit, replace)?;
-        let enable_path =
-            Path::new("/etc/systemd/system/multi-user.target.wants/tixsec-sentinel.service");
-        let enabled_changed = enable_unit(unit_path, enable_path, replace)?;
-        let mut report = ServiceInstallReport::partial(
-            binary_changed,
-            cli_changed,
-            unit_changed,
-            enabled_changed,
-        );
-        report.binary_installed = true;
-        report.cli_installed = true;
+            report.binary_installed = true;
+            report.cli_installed = true;
 
-        let mut manager = SystemdClient::connect_private()?;
-        manager.reload_or_restart_unit(UNIT_NAME)?;
-        report.manager_reload_verified = true;
-        wait_for_engine_start(&state_paths)?;
-        let status = SentinelSupervisor::observe(&state_paths)?;
-        if !status.running || (status.state != "DEGRADED" && status.state != "ACTIVE") {
-            return Err(Error::lifecycle(
-                "systemd reported a start request but SENTINEL did not reach verified DEGRADED state",
-            ));
+            let mut manager = SystemdClient::connect_private()?;
+            service_touched = true;
+            manager.reload_or_restart_unit(UNIT_NAME)?;
+            report.manager_reload_verified = true;
+            wait_for_engine_start(&state_paths)?;
+            let status = SentinelSupervisor::observe(&state_paths)?;
+            if !status.running || (status.state != "DEGRADED" && status.state != "ACTIVE") {
+                return Err(Error::lifecycle(
+                    "systemd reported a start request but SENTINEL did not reach verified DEGRADED state",
+                ));
+            }
+            relax_system_state_permissions(&state_paths.root)?;
+            report.engine_started = true;
+            report.engine_pid = status.pid;
+            Ok(report)
+        })();
+        match result {
+            Ok(report) => Ok(report),
+            Err(error) => match rollback_install(&snapshot, &state_paths, service_touched) {
+                Ok(()) => Err(error),
+                Err(rollback_error) => Err(Error::lifecycle(format!(
+                    "{error}; installation rollback incomplete: {rollback_error}"
+                ))),
+            },
         }
-        relax_system_state_permissions(&state_paths.root)?;
-        report.engine_started = true;
-        report.engine_pid = status.pid;
-        Ok(report)
     }
 
     pub fn uninstall() -> Result<()> {
@@ -150,10 +189,25 @@ impl ServiceManager {
         require_root()?;
         let state_paths = from_explicit_root(PathBuf::from(SYSTEM_STATE_ROOT));
         let unit_installed = Path::new(SYSTEM_UNIT_PATH).exists();
+        let mut errors = Vec::new();
         if unit_installed {
             if let Ok(mut manager) = SystemdClient::connect_private() {
-                let _ = manager.stop_unit(UNIT_NAME);
-                let _ = wait_for_engine_stop(&state_paths);
+                match manager.stop_unit(UNIT_NAME) {
+                    Ok(()) => {
+                        if let Err(error) = wait_for_engine_stop(&state_paths) {
+                            errors.push(format!("failed to verify TIXSEC service stop: {error}"));
+                        }
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        if !message.contains("NoSuchUnit")
+                            && !message.contains("not loaded")
+                            && !message.contains("not found")
+                        {
+                            errors.push(format!("failed to stop TIXSEC service: {error}"));
+                        }
+                    }
+                }
                 remove_enabled_link()?;
                 match fs::remove_file(SYSTEM_UNIT_PATH) {
                     Ok(()) => {}
@@ -162,7 +216,9 @@ impl ServiceManager {
                         return Err(Error::io("failed to remove TIXSEC system unit", error));
                     }
                 }
-                let _ = manager.reload_no_reply();
+                if let Err(error) = manager.reload_no_reply() {
+                    errors.push(format!("failed to notify systemd of unit removal: {error}"));
+                }
             } else {
                 let _ = SentinelSupervisor::stop(&state_paths);
                 remove_enabled_link()?;
@@ -194,15 +250,18 @@ impl ServiceManager {
             }
         }
         remove_system_state(&state_paths)?;
-        Ok(())
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::lifecycle(errors.join("; ")))
+        }
     }
     pub fn inspect() -> Result<ServiceStatus> {
         let expected_unit = Self::unit_definition();
         let unit_text = fs::read_to_string(SYSTEM_UNIT_PATH).ok();
         let unit_installed = unit_text.is_some();
         let unit_matches_expected = unit_text.as_deref() == Some(expected_unit.as_str());
-        let enable_path =
-            Path::new("/etc/systemd/system/multi-user.target.wants/tixsec-sentinel.service");
+        let enable_path = Path::new(ENABLE_LINK_PATH);
         let unit_enabled = fs::read_link(enable_path)
             .map(|target| target == Path::new(SYSTEM_UNIT_PATH))
             .unwrap_or(false);
@@ -255,6 +314,221 @@ fn initialize_system_state(paths: &StatePaths) -> Result<()> {
     EnforcementPolicy::initialize(&paths.root.join("config/enforcement.conf"))?;
     relax_system_state_permissions(&paths.root)?;
     Ok(())
+}
+
+fn capture_path(path: &Path) -> Result<PathSnapshot> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            let target = fs::read_link(path)
+                .map_err(|error| Error::io("failed to read install snapshot symlink", error))?;
+            Ok(PathSnapshot::Symlink { target })
+        }
+        Ok(metadata) if metadata.is_file() => {
+            let bytes = fs::read(path)
+                .map_err(|error| Error::io("failed to read install snapshot file", error))?;
+            let mode = metadata.permissions().mode() & 0o777;
+            Ok(PathSnapshot::File { bytes, mode })
+        }
+        Ok(_) => Err(Error::lifecycle(format!(
+            "cannot snapshot non-file path {}",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(PathSnapshot::Absent),
+        Err(error) => Err(Error::io(
+            "failed to inspect path for install snapshot",
+            error,
+        )),
+    }
+}
+
+fn restore_path(path: &Path, snapshot: &PathSnapshot) -> Result<()> {
+    match snapshot {
+        PathSnapshot::Absent => match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_dir() => Err(Error::lifecycle(format!(
+                "rollback refusing to remove unexpected directory {}",
+                path.display()
+            ))),
+            Ok(_) => fs::remove_file(path).map_err(|error| {
+                Error::io("failed to remove installed file during rollback", error)
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(Error::io("failed to inspect path during rollback", error)),
+        },
+        PathSnapshot::File { bytes, mode } => {
+            write_binary_atomic_with_mode(path, bytes, *mode)?;
+            Ok(())
+        }
+        PathSnapshot::Symlink { target } => {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_dir() => {
+                    return Err(Error::lifecycle(format!(
+                        "rollback refusing to remove unexpected directory {}",
+                        path.display()
+                    )));
+                }
+                Ok(_) => fs::remove_file(path).map_err(|error| {
+                    Error::io("failed to remove installed link during rollback", error)
+                })?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(Error::io("failed to inspect path during rollback", error))
+                }
+            }
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|error| {
+                    Error::io("failed to create parent directory during rollback", error)
+                })?;
+            }
+            std::os::unix::fs::symlink(target, path)
+                .map_err(|error| Error::io("failed to restore symlink during rollback", error))
+        }
+    }
+}
+
+fn capture_install_snapshot(state_paths: &StatePaths) -> Result<InstallSnapshot> {
+    let service_was_installed = Path::new(SYSTEM_UNIT_PATH).exists();
+    let service_was_running = SentinelSupervisor::observe(state_paths)
+        .map(|status| status.running)
+        .unwrap_or(false);
+    Ok(InstallSnapshot {
+        state_root_existed: state_paths.root.exists(),
+        service_was_installed,
+        service_was_running,
+        service_binary: capture_path(Path::new(INSTALLED_BINARY_PATH))?,
+        cli_binary: capture_path(Path::new(INSTALLED_CLI_PATH))?,
+        compat_link: capture_path(Path::new(INSTALLED_COMPAT_CLI_PATH))?,
+        unit_file: capture_path(Path::new(SYSTEM_UNIT_PATH))?,
+        enable_link: capture_path(Path::new(ENABLE_LINK_PATH))?,
+    })
+}
+
+fn rollback_install(
+    snapshot: &InstallSnapshot,
+    state_paths: &StatePaths,
+    service_touched: bool,
+) -> Result<()> {
+    let mut errors = Vec::new();
+    let mut manager = if service_touched {
+        match SystemdClient::connect_private() {
+            Ok(manager) => Some(manager),
+            Err(error) => {
+                errors.push(format!("systemd unavailable during rollback: {error}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    if let Some(manager) = manager.as_mut() {
+        if !snapshot.service_was_running {
+            match manager.stop_unit(UNIT_NAME) {
+                Ok(()) => {
+                    if let Err(error) = wait_for_engine_stop(state_paths) {
+                        errors.push(format!(
+                            "failed to verify TIXSEC service stop during rollback: {error}"
+                        ));
+                    }
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    if !message.contains("NoSuchUnit")
+                        && !message.contains("not loaded")
+                        && !message.contains("not found")
+                    {
+                        errors.push(format!(
+                            "failed to stop TIXSEC service during rollback: {error}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let restore_items: [(&Path, &PathSnapshot, &str); 5] = [
+        (
+            Path::new(INSTALLED_BINARY_PATH),
+            &snapshot.service_binary,
+            "service binary",
+        ),
+        (
+            Path::new(INSTALLED_CLI_PATH),
+            &snapshot.cli_binary,
+            "CLI binary",
+        ),
+        (
+            Path::new(INSTALLED_COMPAT_CLI_PATH),
+            &snapshot.compat_link,
+            "compatibility link",
+        ),
+        (
+            Path::new(SYSTEM_UNIT_PATH),
+            &snapshot.unit_file,
+            "systemd unit",
+        ),
+        (
+            Path::new(ENABLE_LINK_PATH),
+            &snapshot.enable_link,
+            "systemd enablement link",
+        ),
+    ];
+    for (path, state, label) in restore_items {
+        if let Err(error) = restore_path(path, state) {
+            errors.push(format!("failed to restore {label}: {error}"));
+        }
+    }
+
+    if !snapshot.state_root_existed {
+        if let Err(error) = remove_created_system_state(&state_paths.root) {
+            errors.push(format!(
+                "failed to remove newly created system state: {error}"
+            ));
+        }
+    }
+
+    if let Some(manager) = manager.as_mut() {
+        if snapshot.service_was_installed && snapshot.service_was_running {
+            if let Err(error) = manager.reload_or_restart_unit(UNIT_NAME) {
+                errors.push(format!(
+                    "failed to restart previous TIXSEC service: {error}"
+                ));
+            }
+        } else if let Err(error) = manager.reload_no_reply() {
+            errors.push(format!(
+                "failed to notify systemd of unit rollback: {error}"
+            ));
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::lifecycle(errors.join("; ")))
+    }
+}
+
+fn remove_created_system_state(root: &Path) -> Result<()> {
+    if root != Path::new(SYSTEM_STATE_ROOT) {
+        return Err(Error::storage(
+            "refusing to remove an unexpected system state path",
+        ));
+    }
+    match fs::symlink_metadata(root) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(Error::storage(
+                    "refusing to remove an unsafe newly created system state path",
+                ));
+            }
+            fs::remove_dir_all(root)
+                .map_err(|error| Error::io("failed to remove newly created system state", error))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Error::io(
+            "failed to inspect newly created system state",
+            error,
+        )),
+    }
 }
 
 fn replace_or_verify_binary(path: &Path, source: &[u8], replace: bool, mode: u32) -> Result<bool> {
@@ -329,14 +603,10 @@ fn replace_or_verify_symlink(path: &Path, target: &Path, replace: bool) -> Resul
         fs::remove_file(path)
             .map_err(|error| Error::io("failed to remove existing TIXSEC command link", error))?;
     } else if path.symlink_metadata().is_ok() {
-        if !replace {
-            return Err(Error::lifecycle(
-                "TIXSEC command compatibility path exists but is not a symbolic link",
-            ));
-        }
-        fs::remove_file(path).map_err(|error| {
-            Error::io("failed to remove conflicting TIXSEC command path", error)
-        })?;
+        return Err(Error::lifecycle(format!(
+            "TIXSEC command compatibility path {} exists and is not a symbolic link; refusing to replace it",
+            path.display()
+        )));
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -359,8 +629,7 @@ fn remove_managed_symlink(path: &Path, target: &Path) -> Result<()> {
 }
 
 fn remove_enabled_link() -> Result<()> {
-    let enable_path =
-        Path::new("/etc/systemd/system/multi-user.target.wants/tixsec-sentinel.service");
+    let enable_path = Path::new(ENABLE_LINK_PATH);
     match fs::remove_file(enable_path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -494,6 +763,116 @@ mod tests {
         assert_eq!(fs::read_link(&link).expect("link must exist"), second);
         remove_managed_symlink(&link, &second).expect("managed link must be removed");
         assert!(fs::symlink_metadata(&link).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn managed_command_symlink_refuses_regular_file() {
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-service-link-conflict-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        let target = root.join("target");
+        let link = root.join("tixsec");
+        fs::create_dir_all(&root).expect("test directory must be created");
+        fs::write(&target, b"target").expect("target must be written");
+        fs::write(&link, b"keep").expect("existing file must be written");
+        let error = replace_or_verify_symlink(&link, &target, true)
+            .expect_err("regular file must not be replaced");
+        assert!(error.to_string().contains("refusing to replace it"));
+        assert_eq!(fs::read(&link).expect("existing file must remain"), b"keep");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn path_snapshot_restores_files_symlinks_and_absent_paths() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-path-snapshot-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        fs::create_dir_all(&root).expect("test directory must be created");
+        let file = root.join("file");
+        fs::write(&file, b"original").expect("file must be written");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640))
+            .expect("file mode must be set");
+        let file_snapshot = capture_path(&file).expect("file snapshot must succeed");
+        fs::write(&file, b"changed").expect("file must be changed");
+        restore_path(&file, &file_snapshot).expect("file must be restored");
+        assert_eq!(fs::read(&file).expect("file must exist"), b"original");
+        assert_eq!(
+            fs::metadata(&file)
+                .expect("file metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o640
+        );
+
+        let target = root.join("target");
+        fs::write(&target, b"target").expect("target must be written");
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("link must be created");
+        let link_snapshot = capture_path(&link).expect("link snapshot must succeed");
+        fs::remove_file(&link).expect("link must be removed");
+        restore_path(&link, &link_snapshot).expect("link must be restored");
+        assert_eq!(fs::read_link(&link).expect("link must exist"), target);
+
+        let absent = root.join("absent");
+        let absent_snapshot = capture_path(&absent).expect("absent snapshot must succeed");
+        fs::write(&absent, b"created").expect("absent path must be created");
+        restore_path(&absent, &absent_snapshot).expect("absent path must be removed");
+        assert!(fs::symlink_metadata(&absent).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn service_enable_link_is_idempotent() {
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-enable-link-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        let unit = root.join("tixsec-sentinel.service");
+        let enable = root.join("wants/tixsec-sentinel.service");
+        fs::create_dir_all(&root).expect("test directory must be created");
+        fs::write(&unit, b"unit").expect("unit must be written");
+        assert!(enable_unit(&unit, &enable, false).expect("link must be created"));
+        assert!(!enable_unit(&unit, &enable, false).expect("existing link must be reused"));
+        assert_eq!(fs::read_link(&enable).expect("link must exist"), unit);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unit_file_replacement_is_idempotent() {
+        let root = std::env::temp_dir().join(format!(
+            "tixsec-unit-idempotent-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        let unit = root.join("tixsec-sentinel.service");
+        fs::create_dir_all(&root).expect("test directory must be created");
+        let expected = ServiceManager::unit_definition();
+        assert!(replace_or_verify_text(&unit, &expected, false).expect("unit must be written"));
+        assert!(!replace_or_verify_text(&unit, &expected, false).expect("unit must be reused"));
+        assert_eq!(
+            fs::read_to_string(&unit).expect("unit must be readable"),
+            expected
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

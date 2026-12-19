@@ -1,3 +1,18 @@
+# TIXSEC 0.1.4 Release Notes
+
+## Installer safety and systemd verification
+
+- Installation now verifies that systemd is the active PID 1 service manager and that
+  `/run/systemd/system` and `/run/systemd/private` exist before modifying any system files.
+- Failed installations take a filesystem and service snapshot first and roll back changed
+  binaries, compatibility links, unit files, enablement links, and newly created state.
+- Rollback restores a previously running TIXSEC service with the prior binary and unit, and
+  avoids any systemd operation when installation failed before the service step.
+- Compatibility links now refuse to overwrite an existing non-symlink file.
+- Unit-file replacement, service enablement, binary replacement, and state initialization
+  are idempotent for reinstalls and upgrades.
+- Systemd manager errors and timeout diagnostics identify the exact operation and failure.
+
 # TIXSEC 0.1.3 Release Notes
 
 ## Systemd installation reliability
