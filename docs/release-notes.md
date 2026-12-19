@@ -1,3 +1,16 @@
+# TIXSEC 0.1.8 Release Notes
+
+## Recoverable Linux service startup
+
+- Installation now reloads systemd's unit configuration once, clears TIXSEC's failed
+  start-limit state, then requests the service restart in sequence.
+- SENTINEL systemd units now bound automatic retries to five starts per 60 seconds to prevent
+  persistent restart storms when executable or state paths are missing.
+- Startup timeouts now include the last SENTINEL identity/health observation. Rollback removes
+  a stopped, TIXSEC-managed orphan unit only when the prior install had no service binary.
+- Saved-archive install examples use temporary `sudo env` assignments and explain that no
+  permanent environment setup is required.
+
 # TIXSEC 0.1.7 Release Notes
 
 ## Honest installation status and simulation visibility
@@ -5,6 +18,9 @@
 - System installation reports now describe verified installed/enabled state, including on
   idempotent reinstalls, rather than whether each file changed in that run. Degraded installs
   list failed protection gates and preserved pre-existing event records.
+- Linux service installation performs one acknowledged system-manager reload, clears only the
+  TIXSEC unit's prior start-limit failure, then restarts and verifies SENTINEL. The unit now
+  caps automatic retries, and startup timeout errors include the last health/identity reason.
 - Unprivileged test sessions for system-wide installs are discoverable by the dashboard.
   Their events, alerts, and incidents are explicitly labeled **SIMULATION** and remain
   separate from production evidence.

@@ -122,11 +122,22 @@ sudo bash install tixsec /path/to/tixsec-linux-x86_64.tar
 
 The checksum is read from `/path/to/tixsec-linux-x86_64.tar.sha256` when present, or fetched
 from the configured release base URL. You can also set `TIXSEC_ARCHIVE_SHA256` explicitly.
+These are temporary, per-command environment settings; no permanent shell configuration is
+needed. The regular public `curl | sudo bash` installation needs no environment variables.
 
 You can also run the release installer directly:
 
 ```bash
-sudo TIXSEC_ARCHIVE=/path/to/tixsec-linux-x86_64.tar bash scripts/install-release.sh
+sudo env TIXSEC_ARCHIVE=/path/to/tixsec-linux-x86_64.tar \
+  TIXSEC_ARCHIVE_SHA256=/path/to/tixsec-linux-x86_64.tar.sha256 \
+  ./scripts/install-release.sh
+```
+
+If `TIXSEC_STATE_DIR` is exported for local testing, remove it for system installation:
+
+```bash
+sudo env -u TIXSEC_STATE_DIR TIXSEC_ARCHIVE=/path/to/tixsec-linux-x86_64.tar \
+  ./scripts/install-release.sh
 ```
 
 For a prebuilt archive without Rust:

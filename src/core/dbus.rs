@@ -165,6 +165,16 @@ impl SystemdClient {
             .map_err(|error| Error::io("failed to send systemd D-Bus request", error))
     }
 
+    pub fn reload_manager(&mut self) -> Result<()> {
+        self.call("Reload", "", Vec::new())?
+            .ensure_ok("systemd manager reload")
+    }
+
+    pub fn reset_failed_unit(&mut self, unit: &str) -> Result<()> {
+        self.call("ResetFailedUnit", "s", encode_strings(&[unit]))?
+            .ensure_ok("systemd failed-unit reset")
+    }
+
     pub fn stop_unit(&mut self, unit: &str) -> Result<()> {
         let body = encode_strings(&[unit, "replace"]);
         self.call("StopUnit", "ss", body)?
@@ -704,6 +714,18 @@ mod tests {
         assert!(first
             .windows(10)
             .any(|window| window == b"StartUnit\0".as_slice()));
+        let reset_failed = encode_method_call(
+            8,
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1",
+            "org.freedesktop.systemd1.Manager",
+            "ResetFailedUnit",
+            "s",
+            &encode_strings(&["tixsec-sentinel.service"]),
+        );
+        assert!(reset_failed
+            .windows(16)
+            .any(|window| window == b"ResetFailedUnit\0".as_slice()));
     }
 
     #[ignore = "this sandbox denies local Unix socket creation; run outside the sandbox to validate the wire protocol"]

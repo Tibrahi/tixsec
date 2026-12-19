@@ -97,11 +97,29 @@ when present, or fetches the published checksum. If the checksum file has a diff
 set it explicitly:
 
 ```bash
-sudo TIXSEC_ARCHIVE=/path/to/tixsec-linux-x86_64.tar \
+sudo env TIXSEC_ARCHIVE=/path/to/tixsec-linux-x86_64.tar \
   TIXSEC_ARCHIVE_SHA256=/path/to/checksum.sha256 \
-  bash scripts/install-release.sh
+  ./scripts/install-release.sh
 ```
 
 Extraction uses `--no-same-owner` and verifies that the archive contains a regular,
 executable `tixsec` binary before installation. If `/tmp` is mounted `noexec`, set
 `TMPDIR=/var/tmp` before running the installer.
+
+## SENTINEL startup verification times out
+
+Use a current release. The Linux installer reloads the unit configuration, clears TIXSEC's
+prior start-limit failure, then starts SENTINEL in sequence. It reports the last observed
+health/identity reason if startup still fails. Automatic retries are bounded, and the installer
+does not restart or modify the system D-Bus service.
+
+For an already-downloaded archive, set the variable for this command only:
+
+```bash
+sudo env -u TIXSEC_STATE_DIR \
+  TIXSEC_ARCHIVE=/path/to/tixsec-linux-x86_64.tar \
+  ./scripts/install-release.sh
+```
+
+No permanent environment-variable setup is required. Keep the adjacent `.sha256` file beside
+the archive, or supply `TIXSEC_ARCHIVE_SHA256=/path/to/checksum.sha256`.

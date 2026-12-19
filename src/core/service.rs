@@ -14,7 +14,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 pub const UNIT_NAME: &str = "tixsec-sentinel.service";
 const SYSTEM_UNIT_PATH: &str = "/etc/systemd/system/tixsec-sentinel.service";
@@ -79,6 +79,7 @@ enum PathSnapshot {
 struct InstallSnapshot {
     state_root_existed: bool,
     service_was_installed: bool,
+    service_was_complete: bool,
     service_was_running: bool,
     service_binary: PathSnapshot,
     cli_binary: PathSnapshot,
@@ -92,7 +93,7 @@ pub struct ServiceManager;
 impl ServiceManager {
     pub fn unit_definition() -> String {
         format!(
-            "[Unit]\nDescription=TIXSEC SENTINEL Background Security Engine\nAfter=local-fs.target\n\n[Service]\nType=simple\nUser=root\nGroup=root\nUMask=0022\nExecStart={INSTALLED_BINARY_PATH} sentinel run\nEnvironment=TIXSEC_STATE_DIR={SYSTEM_STATE_ROOT}\nRestart=on-failure\nRestartSec=2s\nTimeoutStopSec=10s\nKillSignal=SIGTERM\nNoNewPrivileges=true\nPrivateTmp=true\nPrivateDevices=true\nProtectSystem=strict\nProtectHome=read-only\nProtectKernelTunables=true\nProtectKernelModules=true\nProtectControlGroups=true\nRestrictSUIDSGID=true\nLockPersonality=true\nMemoryDenyWriteExecute=true\nReadWritePaths={SYSTEM_STATE_ROOT}\nLimitNOFILE=65535\n\n[Install]\nWantedBy=multi-user.target\n"
+            "[Unit]\nDescription=TIXSEC SENTINEL Background Security Engine\nAfter=local-fs.target\nStartLimitIntervalSec=60s\nStartLimitBurst=5\n\n[Service]\nType=simple\nUser=root\nGroup=root\nUMask=0022\nExecStart={INSTALLED_BINARY_PATH} sentinel run\nEnvironment=TIXSEC_STATE_DIR={SYSTEM_STATE_ROOT}\nRestart=on-failure\nRestartSec=2s\nTimeoutStopSec=10s\nKillSignal=SIGTERM\nNoNewPrivileges=true\nPrivateTmp=true\nPrivateDevices=true\nProtectSystem=strict\nProtectHome=read-only\nProtectKernelTunables=true\nProtectKernelModules=true\nProtectControlGroups=true\nRestrictSUIDSGID=true\nLockPersonality=true\nMemoryDenyWriteExecute=true\nReadWritePaths={SYSTEM_STATE_ROOT}\nLimitNOFILE=65535\n\n[Install]\nWantedBy=multi-user.target\n"
         )
     }
 
@@ -149,13 +150,15 @@ impl ServiceManager {
 
             let mut manager = SystemdClient::connect_manager()?;
             service_touched = true;
+            manager.reload_manager()?;
+            manager.reset_failed_unit(UNIT_NAME)?;
             manager.reload_or_restart_unit(UNIT_NAME)?;
             report.manager_reload_verified = true;
             wait_for_engine_start(&state_paths)?;
             let status = SentinelSupervisor::observe(&state_paths)?;
             if !status.running || (status.state != "DEGRADED" && status.state != "ACTIVE") {
                 return Err(Error::lifecycle(
-                    "systemd reported a start request but SENTINEL did not reach verified DEGRADED state",
+                    "systemd reported a start request but SENTINEL did not reach a verified ACTIVE or DEGRADED state",
                 ));
             }
             relax_system_state_permissions(&state_paths.root)?;
@@ -380,19 +383,28 @@ fn restore_path(path: &Path, snapshot: &PathSnapshot) -> Result<()> {
 }
 
 fn capture_install_snapshot(state_paths: &StatePaths) -> Result<InstallSnapshot> {
-    let service_was_installed = Path::new(SYSTEM_UNIT_PATH).exists();
+    let unit_file = capture_path(Path::new(SYSTEM_UNIT_PATH))?;
+    let service_binary = capture_path(Path::new(INSTALLED_BINARY_PATH))?;
+    let cli_binary = capture_path(Path::new(INSTALLED_CLI_PATH))?;
+    let compat_link = capture_path(Path::new(INSTALLED_COMPAT_CLI_PATH))?;
+    let enable_link = capture_path(Path::new(ENABLE_LINK_PATH))?;
+    let service_was_installed = !matches!(&unit_file, PathSnapshot::Absent);
+    let service_was_complete = state_paths.root.is_dir()
+        && matches!(&service_binary, PathSnapshot::File { .. })
+        && matches!(&unit_file, PathSnapshot::File { .. });
     let service_was_running = SentinelSupervisor::observe(state_paths)
         .map(|status| status.running)
         .unwrap_or(false);
     Ok(InstallSnapshot {
         state_root_existed: state_paths.root.exists(),
         service_was_installed,
+        service_was_complete,
         service_was_running,
-        service_binary: capture_path(Path::new(INSTALLED_BINARY_PATH))?,
-        cli_binary: capture_path(Path::new(INSTALLED_CLI_PATH))?,
-        compat_link: capture_path(Path::new(INSTALLED_COMPAT_CLI_PATH))?,
-        unit_file: capture_path(Path::new(SYSTEM_UNIT_PATH))?,
-        enable_link: capture_path(Path::new(ENABLE_LINK_PATH))?,
+        service_binary,
+        cli_binary,
+        compat_link,
+        unit_file,
+        enable_link,
     })
 }
 
@@ -439,6 +451,18 @@ fn rollback_install(
         }
     }
 
+    let remove_orphan_unit = should_remove_orphaned_unit(snapshot);
+    let absent = PathSnapshot::Absent;
+    let unit_restore = if remove_orphan_unit {
+        &absent
+    } else {
+        &snapshot.unit_file
+    };
+    let enable_restore = if remove_orphan_unit {
+        &absent
+    } else {
+        &snapshot.enable_link
+    };
     let restore_items: [(&Path, &PathSnapshot, &str); 5] = [
         (
             Path::new(INSTALLED_BINARY_PATH),
@@ -455,14 +479,10 @@ fn rollback_install(
             &snapshot.compat_link,
             "compatibility link",
         ),
-        (
-            Path::new(SYSTEM_UNIT_PATH),
-            &snapshot.unit_file,
-            "systemd unit",
-        ),
+        (Path::new(SYSTEM_UNIT_PATH), unit_restore, "systemd unit"),
         (
             Path::new(ENABLE_LINK_PATH),
-            &snapshot.enable_link,
+            enable_restore,
             "systemd enablement link",
         ),
     ];
@@ -481,16 +501,20 @@ fn rollback_install(
     }
 
     if let Some(manager) = manager.as_mut() {
-        if snapshot.service_was_installed && snapshot.service_was_running {
+        if let Err(error) = manager.reload_manager() {
+            errors.push(format!("failed to reload systemd after rollback: {error}"));
+        }
+        if snapshot.service_was_complete && snapshot.service_was_running {
+            if let Err(error) = manager.reset_failed_unit(UNIT_NAME) {
+                errors.push(format!(
+                    "failed to reset previous TIXSEC service state: {error}"
+                ));
+            }
             if let Err(error) = manager.reload_or_restart_unit(UNIT_NAME) {
                 errors.push(format!(
                     "failed to restart previous TIXSEC service: {error}"
                 ));
             }
-        } else if let Err(error) = manager.reload_no_reply() {
-            errors.push(format!(
-                "failed to notify systemd of unit rollback: {error}"
-            ));
         }
     }
 
@@ -498,6 +522,22 @@ fn rollback_install(
         Ok(())
     } else {
         Err(Error::lifecycle(errors.join("; ")))
+    }
+}
+
+fn should_remove_orphaned_unit(snapshot: &InstallSnapshot) -> bool {
+    snapshot.service_was_installed
+        && !snapshot.service_was_complete
+        && !snapshot.service_was_running
+        && snapshot_unit_is_managed(&snapshot.unit_file)
+}
+
+fn snapshot_unit_is_managed(snapshot: &PathSnapshot) -> bool {
+    match snapshot {
+        PathSnapshot::File { bytes, .. } => String::from_utf8_lossy(bytes)
+            .lines()
+            .any(|line| line.trim() == "ExecStart=/usr/local/sbin/tixsec sentinel run"),
+        _ => false,
     }
 }
 
@@ -680,18 +720,31 @@ fn remove_system_state(paths: &StatePaths) -> Result<()> {
 }
 
 fn wait_for_engine_start(paths: &StatePaths) -> Result<()> {
-    let deadline = SystemTime::now() + START_TIMEOUT;
-    while SystemTime::now() < deadline {
-        if let Ok(status) = SentinelSupervisor::observe(paths) {
-            if status.running && (status.state == "DEGRADED" || status.state == "ACTIVE") {
-                return Ok(());
+    let deadline = Instant::now() + START_TIMEOUT;
+    let mut last_status = None;
+    let mut last_error = None;
+    while Instant::now() < deadline {
+        match SentinelSupervisor::observe(paths) {
+            Ok(status) => {
+                if status.running && (status.state == "DEGRADED" || status.state == "ACTIVE") {
+                    return Ok(());
+                }
+                last_status = Some(format!(
+                    "running={}, state={}, reason={}",
+                    status.running, status.state, status.reason
+                ));
             }
+            Err(error) => last_error = Some(error.to_string()),
         }
         sleep(Duration::from_millis(50));
     }
-    Err(Error::lifecycle(
-        "SENTINEL did not reach verified DEGRADED state after native systemd start",
-    ))
+    let detail = last_status
+        .or_else(|| last_error.map(|error| format!("status observation failed: {error}")))
+        .unwrap_or_else(|| "no SENTINEL health or identity status was observable".to_owned());
+    Err(Error::lifecycle(format!(
+        "SENTINEL did not become healthy within {} seconds after systemd start; last observation: {detail}",
+        START_TIMEOUT.as_secs()
+    )))
 }
 
 fn wait_for_engine_stop(paths: &StatePaths) -> Result<()> {
@@ -721,9 +774,44 @@ mod tests {
         assert!(unit.contains("Environment=TIXSEC_STATE_DIR=/var/lib/tixsec"));
         assert!(unit.contains("UMask=0022"));
         assert!(unit.contains("ProtectHome=read-only"));
+        assert!(unit.contains("StartLimitIntervalSec=60s"));
+        assert!(unit.contains("StartLimitBurst=5"));
         assert!(!unit.contains("ProtectHome=true"));
         assert!(unit.contains("WantedBy=multi-user.target"));
         assert!(!unit.contains("systemctl"));
+    }
+
+    #[test]
+    fn rollback_removes_only_a_stopped_managed_orphan_unit() {
+        let mut snapshot = InstallSnapshot {
+            state_root_existed: false,
+            service_was_installed: true,
+            service_was_complete: false,
+            service_was_running: false,
+            service_binary: PathSnapshot::Absent,
+            cli_binary: PathSnapshot::Absent,
+            compat_link: PathSnapshot::Absent,
+            unit_file: PathSnapshot::File {
+                bytes: ServiceManager::unit_definition().into_bytes(),
+                mode: 0o644,
+            },
+            enable_link: PathSnapshot::Symlink {
+                target: PathBuf::from(SYSTEM_UNIT_PATH),
+            },
+        };
+        assert!(should_remove_orphaned_unit(&snapshot));
+
+        snapshot.service_was_running = true;
+        assert!(!should_remove_orphaned_unit(&snapshot));
+        snapshot.service_was_running = false;
+        snapshot.service_was_complete = true;
+        assert!(!should_remove_orphaned_unit(&snapshot));
+        snapshot.service_was_complete = false;
+        snapshot.unit_file = PathSnapshot::File {
+            bytes: b"Description=unmanaged service".to_vec(),
+            mode: 0o644,
+        };
+        assert!(!should_remove_orphaned_unit(&snapshot));
     }
 
     #[test]
