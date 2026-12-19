@@ -1053,6 +1053,7 @@ pub struct DashboardSnapshot {
     pub engine_running: bool,
     pub engine_reason: String,
     pub event_count: usize,
+    pub last_event_sequence: Option<u64>,
     pub incident_count: usize,
     pub open_incident_count: usize,
     pub state_dir: String,
@@ -1102,6 +1103,7 @@ impl DashboardSnapshot {
                     engine_running: false,
                     engine_reason: format!("status error: {error}"),
                     event_count: 0,
+                    last_event_sequence: None,
                     incident_count: 0,
                     open_incident_count: 0,
                     state_dir,
@@ -1137,6 +1139,22 @@ impl DashboardSnapshot {
         } else {
             application.paths().events.clone()
         };
+        let current_last_sequence = status.sentinel.event_last_sequence;
+        let previous = match previous {
+            Some(previous)
+                if !test_session_active
+                    && previous.last_event_sequence.is_some()
+                    && current_last_sequence
+                        .map(|current| current >= previous.last_event_sequence.unwrap_or(0))
+                        .unwrap_or(false) =>
+            {
+                Some(previous)
+            }
+            _ => None,
+        };
+        let previous_sequence = previous
+            .and_then(|snapshot| snapshot.last_event_sequence)
+            .unwrap_or(0);
         let recent_alerts = match previous {
             None => tail_events_matching(&event_path, 5, 64 * 1024 * 1024, |event| {
                 event.category == "detection"
@@ -1146,7 +1164,7 @@ impl DashboardSnapshot {
             .collect::<Vec<_>>(),
             Some(previous) => {
                 let fresh = tail_events_matching(&event_path, 5, 512 * 1024, |event| {
-                    event.category == "detection"
+                    event.category == "detection" && event.sequence > previous_sequence
                 })
                 .iter()
                 .map(alert_summary)
@@ -1163,7 +1181,8 @@ impl DashboardSnapshot {
             .collect::<Vec<_>>(),
             Some(previous) => {
                 let fresh = tail_events_matching(&event_path, 12, 512 * 1024, |event| {
-                    is_activity_feed_event(&event.category, &event.operation, &event.result)
+                    event.sequence > previous_sequence
+                        && is_activity_feed_event(&event.category, &event.operation, &event.result)
                 })
                 .iter()
                 .map(event_summary)
@@ -1197,8 +1216,8 @@ impl DashboardSnapshot {
                 summary: rule_reason(&incident.rule_id)
                     .map(str::to_owned)
                     .unwrap_or(incident.summary),
-                created_label: format_unix_utc(incident.created_unix),
-                updated_label: format_unix_utc(incident.updated_unix),
+                created_label: crate::core::time::format_local_datetime(incident.created_unix),
+                updated_label: crate::core::time::format_local_datetime(incident.updated_unix),
             })
             .collect::<Vec<_>>();
         let collectors = status
@@ -1256,6 +1275,7 @@ impl DashboardSnapshot {
             engine_running: status.sentinel.running,
             engine_reason: status.sentinel.reason.clone(),
             event_count,
+            last_event_sequence: status.sentinel.event_last_sequence,
             incident_count: incidents.len(),
             open_incident_count,
             state_dir,
@@ -1288,6 +1308,7 @@ impl DashboardSnapshot {
             engine_running: false,
             engine_reason: message.clone(),
             event_count: 0,
+            last_event_sequence: None,
             incident_count: 0,
             open_incident_count: 0,
             state_dir: "unavailable".to_owned(),
@@ -1357,7 +1378,7 @@ fn event_summary(event: &TailEvent) -> EventSummary {
         resource_label: resource_label(&event.category, &event.resource),
         process_label: process_label(&event.process),
         source_label: source_label(&event.source),
-        time_label: format_time_utc(event.collected_unix),
+        time_label: crate::core::time::format_local_time(event.collected_unix),
     }
 }
 
@@ -2561,6 +2582,10 @@ fn render_history(
     } else {
         let time_size = layout.font(12);
         let title_size = layout.font(14);
+        let subtitle_size = layout.font(12);
+        let line_gap = 2;
+        let block_h = title_size as i32 + subtitle_size as i32 + line_gap;
+        let text_width = (list.list.width - 190).max(60);
         for (index, event) in snapshot.recent_events.iter().enumerate() {
             let rect = list.row_rect(index);
             if rect.bottom() < list.list.y + list.header_h || rect.y > list.list.bottom() {
@@ -2587,14 +2612,30 @@ fn render_history(
                 color,
             );
             canvas.fill_rect(rect.x + 2, rect.y + 6, 3, rect.height - 12, color);
+            let title_y = rect.y + ((rect.height - block_h) / 2).max(4);
+            let subtitle_y = title_y + title_size as i32 + line_gap;
+            let subtitle = if event.resource_label == "Not identified" {
+                event.description.as_str()
+            } else {
+                event.resource_label.as_str()
+            };
             canvas.draw_text(
                 atlas,
                 rect.x + 38,
-                rect.y + (rect.height - title_size as i32) / 2 - 1,
-                &truncate_to_width(atlas, &event.title, title_size, true, rect.width - 190),
+                title_y,
+                &truncate_to_width(atlas, &event.title, title_size, true, text_width),
                 title_size,
                 true,
                 palette.text,
+            );
+            canvas.draw_text(
+                atlas,
+                rect.x + 38,
+                subtitle_y,
+                &truncate_to_width(atlas, subtitle, subtitle_size, false, text_width),
+                subtitle_size,
+                false,
+                palette.muted,
             );
             canvas.draw_text_right(
                 atlas,
@@ -3118,7 +3159,9 @@ fn render_profile(
         (
             "Profile created",
             profile
-                .map(|profile| format_unix_utc(profile.profile_created_unix))
+                .map(|profile| {
+                    crate::core::time::format_local_datetime(profile.profile_created_unix)
+                })
                 .unwrap_or_else(|| "Unavailable".to_owned()),
         ),
         (
@@ -4080,46 +4123,6 @@ fn format_count(value: usize) -> String {
     output
 }
 
-fn format_unix_utc(seconds: u64) -> String {
-    let days = (seconds / 86_400) as i64;
-    let remainder = seconds % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
-        remainder / 3600,
-        (remainder % 3600) / 60,
-        remainder % 60
-    )
-}
-
-fn format_time_utc(seconds: u64) -> String {
-    let remainder = seconds % 86_400;
-    format!(
-        "{:02}:{:02}:{:02}",
-        remainder / 3600,
-        (remainder % 3600) / 60,
-        remainder % 60
-    )
-}
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let day_of_era = (z - era * 146_097) as u64;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era as i64 + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = (day_of_year - (153 * month_prime + 2) / 5 + 1) as u32;
-    let month = if month_prime < 10 {
-        month_prime + 3
-    } else {
-        month_prime - 9
-    } as u32;
-    (if month <= 2 { year + 1 } else { year }, month, day)
-}
-
 fn alert_summary(event: &TailEvent) -> AlertSummary {
     AlertSummary {
         sequence: event.sequence,
@@ -4132,7 +4135,7 @@ fn alert_summary(event: &TailEvent) -> AlertSummary {
             .map(str::trim)
             .unwrap_or("Recent activity matched a TIXSEC security rule.")
             .to_owned(),
-        time_label: format_time_utc(event.collected_unix),
+        time_label: crate::core::time::format_local_time(event.collected_unix),
     }
 }
 
@@ -4256,8 +4259,15 @@ mod tests {
     fn count_and_date_formatting_are_stable() {
         assert_eq!(format_count(32_263), "32,263");
         assert_eq!(format_count(999), "999");
-        assert_eq!(format_unix_utc(0), "1970-01-01 00:00:00 UTC");
-        assert_eq!(format_unix_utc(1_797_557_214), "2026-12-18 01:26:54 UTC");
+        assert_eq!(
+            crate::core::time::format_utc_datetime(0),
+            "1970-01-01 00:00:00 UTC"
+        );
+        assert_eq!(
+            crate::core::time::format_utc_datetime(1_797_557_214),
+            "2026-12-18 01:26:54 UTC"
+        );
+        assert_eq!(crate::core::time::format_local_time(0).len(), 8);
     }
 
     #[test]

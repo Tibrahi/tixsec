@@ -2262,7 +2262,10 @@ fn print_alerts(count: usize) -> Result<()> {
             .unwrap_or("Recent activity matched a TIXSEC security rule.");
         println!("  {}", rule_label(&record.resource));
         println!("    Priority: {}", result_label(&record.result));
-        println!("    Time: {}", format_time_utc(record.collected_unix));
+        println!(
+            "    Time: {}",
+            crate::core::time::format_local_time(record.collected_unix)
+        );
         println!("    Who or what: {}", actor_label(&record.actor));
         println!(
             "    What happened: {}",
@@ -2328,7 +2331,11 @@ fn print_event_record(record: &EventRecord, detailed: bool) {
     println!(
         "{}",
         fit_line(
-            &format!("  {}  {}", format_time_utc(record.collected_unix), title),
+            &format!(
+                "  {}  {}",
+                crate::core::time::format_local_time(record.collected_unix),
+                title
+            ),
             width
         )
     );
@@ -2366,16 +2373,6 @@ fn print_event_record(record: &EventRecord, detailed: bool) {
             }
         }
     }
-}
-
-fn format_time_utc(seconds: u64) -> String {
-    let remainder = seconds % 86_400;
-    format!(
-        "{:02}:{:02}:{:02} UTC",
-        remainder / 3600,
-        (remainder % 3600) / 60,
-        remainder % 60
-    )
 }
 
 fn run_interactive_menu() -> Result<()> {

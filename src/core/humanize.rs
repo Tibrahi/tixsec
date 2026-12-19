@@ -329,6 +329,8 @@ pub fn event_title(category: &str, operation: &str, result: &str) -> String {
                 "File deletion observed".to_owned()
             }
             "file_change_event_observed" => "File modified".to_owned(),
+            "protected_folder_created" => "Protected folder created".to_owned(),
+            "protected_file_created" => "Protected file created".to_owned(),
             _ => "File activity recorded".to_owned(),
         },
         "network_snapshot" | "network_snapshot_absence" => {
@@ -662,5 +664,26 @@ mod tests {
             "file_content_changed",
             "observed"
         ));
+    }
+
+    #[test]
+    fn protected_workspace_actions_have_explicit_titles() {
+        assert_eq!(
+            event_title("file_integrity", "protected_folder_created", "observed"),
+            "Protected folder created"
+        );
+        assert_eq!(
+            event_title("file_integrity", "protected_file_created", "observed"),
+            "Protected file created"
+        );
+        assert!(event_description(
+            "file_integrity",
+            "protected_folder_created",
+            "observed",
+            "operator",
+            "/home/ibrahim/TixSec/tix",
+            ""
+        )
+        .contains("/home/ibrahim/TixSec/tix"));
     }
 }

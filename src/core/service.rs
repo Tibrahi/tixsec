@@ -92,7 +92,7 @@ pub struct ServiceManager;
 impl ServiceManager {
     pub fn unit_definition() -> String {
         format!(
-            "[Unit]\nDescription=TIXSEC SENTINEL Background Security Engine\nAfter=local-fs.target\n\n[Service]\nType=simple\nUser=root\nGroup=root\nUMask=0022\nExecStart={INSTALLED_BINARY_PATH} sentinel run\nEnvironment=TIXSEC_STATE_DIR={SYSTEM_STATE_ROOT}\nRestart=on-failure\nRestartSec=2s\nTimeoutStopSec=10s\nKillSignal=SIGTERM\nNoNewPrivileges=true\nPrivateTmp=true\nPrivateDevices=true\nProtectSystem=strict\nProtectHome=true\nProtectKernelTunables=true\nProtectKernelModules=true\nProtectControlGroups=true\nRestrictSUIDSGID=true\nLockPersonality=true\nMemoryDenyWriteExecute=true\nReadWritePaths={SYSTEM_STATE_ROOT}\nLimitNOFILE=65535\n\n[Install]\nWantedBy=multi-user.target\n"
+            "[Unit]\nDescription=TIXSEC SENTINEL Background Security Engine\nAfter=local-fs.target\n\n[Service]\nType=simple\nUser=root\nGroup=root\nUMask=0022\nExecStart={INSTALLED_BINARY_PATH} sentinel run\nEnvironment=TIXSEC_STATE_DIR={SYSTEM_STATE_ROOT}\nRestart=on-failure\nRestartSec=2s\nTimeoutStopSec=10s\nKillSignal=SIGTERM\nNoNewPrivileges=true\nPrivateTmp=true\nPrivateDevices=true\nProtectSystem=strict\nProtectHome=read-only\nProtectKernelTunables=true\nProtectKernelModules=true\nProtectControlGroups=true\nRestrictSUIDSGID=true\nLockPersonality=true\nMemoryDenyWriteExecute=true\nReadWritePaths={SYSTEM_STATE_ROOT}\nLimitNOFILE=65535\n\n[Install]\nWantedBy=multi-user.target\n"
         )
     }
 
@@ -726,6 +726,8 @@ mod tests {
         assert!(unit.contains("ExecStart=/usr/local/sbin/tixsec sentinel run"));
         assert!(unit.contains("Environment=TIXSEC_STATE_DIR=/var/lib/tixsec"));
         assert!(unit.contains("UMask=0022"));
+        assert!(unit.contains("ProtectHome=read-only"));
+        assert!(!unit.contains("ProtectHome=true"));
         assert!(unit.contains("WantedBy=multi-user.target"));
         assert!(!unit.contains("systemctl"));
     }

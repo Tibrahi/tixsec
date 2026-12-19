@@ -1,3 +1,19 @@
+# TIXSEC 0.1.6 Release Notes
+
+## Local time, live history, and home-directory monitoring
+
+- GUI and terminal history now display timestamps in the system local timezone instead of
+  UTC. Detail views include the local UTC offset.
+- Dashboard incremental refresh now tracks the last event sequence and resets its cache when
+  the event store is cleared or truncated, so new actions and folder creations appear
+  immediately without stale carried-over events.
+- History rows now show a second line with the affected resource path, and protected
+  workspace actions have explicit titles: **Protected folder created** and **Protected file
+  created**.
+- The systemd unit now uses `ProtectHome=read-only` instead of `ProtectHome=true`. The engine
+  can read and monitor protected folders under `/home` without being able to modify them,
+  fixing false “file deletion observed” events for existing home directories.
+
 # TIXSEC 0.1.5 Release Notes
 
 ## System-bus installation reliability and protected workspace permissions
