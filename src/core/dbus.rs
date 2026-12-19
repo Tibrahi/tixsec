@@ -66,6 +66,32 @@ impl SystemdClient {
         Self::connect(Path::new("/run/systemd/private"))
     }
 
+    pub fn connect_system() -> Result<Self> {
+        Self::ensure_available()?;
+        let socket_path = Path::new("/run/dbus/system_bus_socket");
+        if !socket_path.exists() {
+            return Err(Error::lifecycle(format!(
+                "system D-Bus socket is unavailable: {} is missing",
+                socket_path.display()
+            )));
+        }
+        let mut client = Self::connect(socket_path)?;
+        client.hello()?;
+        Ok(client)
+    }
+
+    pub fn connect_manager() -> Result<Self> {
+        match Self::connect_system() {
+            Ok(client) => Ok(client),
+            Err(system_error) => match Self::connect_private() {
+                Ok(client) => Ok(client),
+                Err(private_error) => Err(Error::lifecycle(format!(
+                    "failed to connect to systemd manager; system bus error: {system_error}; private socket error: {private_error}"
+                ))),
+            },
+        }
+    }
+
     pub fn ensure_available() -> Result<()> {
         verify_systemd_manager(
             Path::new("/run/systemd/system"),
@@ -74,22 +100,17 @@ impl SystemdClient {
         )
     }
 
-    #[cfg(test)]
-    pub fn connect_system_bus() -> Result<Self> {
-        Self::connect(Path::new("/run/dbus/system_bus_socket"))
-    }
-
     fn connect(socket_path: &Path) -> Result<Self> {
         if !socket_path.exists() {
             return Err(Error::lifecycle(format!(
-                "native systemd private interface is unavailable: {} is missing",
+                "D-Bus socket is unavailable: {} is missing",
                 socket_path.display()
             )));
         }
         let mut stream = UnixStream::connect(socket_path).map_err(|error| {
             Error::io(
                 format!(
-                    "failed to connect to systemd private interface {}",
+                    "failed to connect to D-Bus socket {}",
                     socket_path.display()
                 ),
                 error,
@@ -105,7 +126,6 @@ impl SystemdClient {
         Ok(SystemdClient { stream, serial: 1 })
     }
 
-    #[cfg(test)]
     pub fn hello(&mut self) -> Result<()> {
         self.call_target(
             "/org/freedesktop/DBus",
@@ -750,12 +770,33 @@ mod tests {
     #[ignore = "requires a running local systemd/D-Bus environment"]
     #[test]
     fn real_system_bus_can_query_systemd_read_only() {
-        let mut client = SystemdClient::connect_system_bus()
-            .expect("local D-Bus system socket must be available");
-        client.hello().expect("D-Bus Hello must succeed");
+        let mut client =
+            SystemdClient::connect_system().expect("local D-Bus system socket must be available");
         client
             .list_units()
             .expect("read-only systemd ListUnits must succeed");
+    }
+
+    #[ignore = "requires a running local systemd/D-Bus environment"]
+    #[test]
+    fn real_system_bus_reload_or_restart_replies() {
+        let mut client =
+            SystemdClient::connect_system().expect("local D-Bus system socket must be available");
+        let error = client
+            .reload_or_restart_unit("tixsec-nonexistent-test.service")
+            .expect_err("missing unit must return a D-Bus error reply");
+        assert!(error.to_string().contains("reload-or-restart"));
+    }
+
+    #[ignore = "requires a running local systemd/D-Bus environment"]
+    #[test]
+    fn real_manager_connection_reload_or_restart_replies() {
+        let mut client =
+            SystemdClient::connect_manager().expect("systemd manager connection must succeed");
+        let error = client
+            .reload_or_restart_unit("tixsec-nonexistent-test.service")
+            .expect_err("missing unit must return a D-Bus error reply");
+        assert!(error.to_string().contains("reload-or-restart"));
     }
 
     #[ignore = "requires an accessible user systemd private socket"]

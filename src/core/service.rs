@@ -153,7 +153,7 @@ impl ServiceManager {
             report.binary_installed = true;
             report.cli_installed = true;
 
-            let mut manager = SystemdClient::connect_private()?;
+            let mut manager = SystemdClient::connect_manager()?;
             service_touched = true;
             manager.reload_or_restart_unit(UNIT_NAME)?;
             report.manager_reload_verified = true;
@@ -191,7 +191,7 @@ impl ServiceManager {
         let unit_installed = Path::new(SYSTEM_UNIT_PATH).exists();
         let mut errors = Vec::new();
         if unit_installed {
-            if let Ok(mut manager) = SystemdClient::connect_private() {
+            if let Ok(mut manager) = SystemdClient::connect_manager() {
                 match manager.stop_unit(UNIT_NAME) {
                     Ok(()) => {
                         if let Err(error) = wait_for_engine_stop(&state_paths) {
@@ -409,7 +409,7 @@ fn rollback_install(
 ) -> Result<()> {
     let mut errors = Vec::new();
     let mut manager = if service_touched {
-        match SystemdClient::connect_private() {
+        match SystemdClient::connect_manager() {
             Ok(manager) => Some(manager),
             Err(error) => {
                 errors.push(format!("systemd unavailable during rollback: {error}"));

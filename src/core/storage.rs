@@ -175,6 +175,16 @@ impl StatePaths {
     }
 }
 
+pub fn ensure_state_writable(paths: &StatePaths) -> Result<()> {
+    if is_system_state_path(&paths.root) && effective_uid()?.unwrap_or(1) != 0 {
+        return Err(Error::permission(format!(
+            "TIXSEC system state {} is root-managed; run this command with sudo (for example: sudo /usr/local/bin/tixsec <command>) or set TIXSEC_STATE_DIR to a user-writable state directory",
+            paths.root.display()
+        )));
+    }
+    Ok(())
+}
+
 pub fn read_optional_text(path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -184,6 +194,13 @@ pub fn read_optional_text(path: &Path) -> Result<Option<String>> {
 }
 
 pub fn write_atomic_with_mode(path: &Path, contents: &str, mode: u32) -> Result<()> {
+    if is_system_state_path(path) && effective_uid()?.unwrap_or(1) != 0 {
+        return Err(Error::permission(format!(
+            "cannot write TIXSEC system state {} because {} is root-managed; run the command with sudo or set TIXSEC_STATE_DIR to a user-writable state directory",
+            path.display(),
+            SYSTEM_STATE_ROOT
+        )));
+    }
     let mode = file_mode_for(path, mode);
     let parent = path
         .parent()
@@ -396,5 +413,26 @@ mod tests {
             & 0o777;
         assert_eq!(mode, 0o640);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn system_state_writes_report_root_management_requirement() {
+        let local = from_explicit_root(
+            std::env::temp_dir().join(format!("tixsec-writable-test-{}", std::process::id())),
+        );
+        ensure_state_writable(&local).expect("local state must be writable by its user");
+        if effective_uid().expect("uid must be readable").unwrap_or(0) != 0 {
+            let system = from_explicit_root(PathBuf::from(SYSTEM_STATE_ROOT));
+            let error = ensure_state_writable(&system)
+                .expect_err("system state must require root for writes");
+            assert!(error.to_string().contains("root-managed"));
+            let write_error = write_atomic_with_mode(
+                Path::new("/var/lib/tixsec/config/settings.conf"),
+                "test",
+                0o600,
+            )
+            .expect_err("non-root system state write must fail before touching disk");
+            assert!(write_error.to_string().contains("root-managed"));
+        }
     }
 }

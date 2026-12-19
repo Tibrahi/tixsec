@@ -1,3 +1,21 @@
+# TIXSEC 0.1.5 Release Notes
+
+## System-bus installation reliability and protected workspace permissions
+
+- Systemd manager operations now use the standard system D-Bus with `Hello` first and fall
+  back to the private socket only if the system bus is unavailable. This avoids the
+  private-socket reply drop observed during systemd 261 reload/restart calls.
+- `connect_manager()` is used for install, uninstall, and rollback, so the installer no
+  longer depends on the private-socket method-reply path.
+- Non-root writes to `/var/lib/tixsec` now fail before touching disk with an exact
+  root-management message and recovery instruction instead of a raw permission error.
+- `tixsec mkdir` and `tixsec mkfile` validate write authority before creating the target,
+  preventing partial folder/file creation on permission failure.
+- When run with `sudo`, protected workspace paths resolve against the invoking user's home
+  directory instead of `/root`.
+- Added live tests for system-bus `ReloadOrRestartUnit` and the production
+  `connect_manager()` path.
+
 # TIXSEC 0.1.4 Release Notes
 
 ## Installer safety and systemd verification

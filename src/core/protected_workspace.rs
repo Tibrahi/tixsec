@@ -3,7 +3,7 @@ use crate::core::config::Config;
 use crate::core::error::{Error, Result};
 use crate::core::events::{EventInput, EventStore};
 use crate::core::recovery;
-use crate::core::storage::{write_private_atomic, StatePaths};
+use crate::core::storage::{ensure_state_writable, write_private_atomic, StatePaths};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,12 +12,30 @@ pub fn workspace_root() -> Result<PathBuf> {
     if let Some(explicit) = std::env::var_os("TIXSEC_PROTECTED_DIR") {
         return Ok(PathBuf::from(explicit));
     }
+    if let Some(home) = invoking_user_home() {
+        return Ok(home.join("TixSec"));
+    }
     if let Some(home) = std::env::var_os("HOME") {
         return Ok(PathBuf::from(home).join("TixSec"));
     }
     std::env::current_dir()
         .map(|dir| dir.join("tixsec-protected"))
         .map_err(|error| Error::io("failed to resolve the protected workspace folder", error))
+}
+
+fn invoking_user_home() -> Option<PathBuf> {
+    let user = std::env::var("SUDO_USER").ok()?;
+    if user.is_empty() || user == "root" {
+        return None;
+    }
+    let passwd = fs::read_to_string("/etc/passwd").ok()?;
+    for line in passwd.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() >= 6 && fields[0] == user {
+            return Some(PathBuf::from(fields[5]));
+        }
+    }
+    None
 }
 
 fn validate_target_name(name: &str) -> Result<()> {
@@ -94,6 +112,7 @@ fn append_workspace_event(
 }
 
 pub fn create_protected_folder(paths: &StatePaths, name: &str) -> Result<PathBuf> {
+    ensure_state_writable(paths)?;
     let target = resolve_target(name)?;
     fs::create_dir_all(&target)
         .map_err(|error| Error::io("failed to create the protected folder", error))?;
@@ -112,6 +131,7 @@ pub fn create_protected_folder(paths: &StatePaths, name: &str) -> Result<PathBuf
 }
 
 pub fn create_protected_file(paths: &StatePaths, name: &str) -> Result<PathBuf> {
+    ensure_state_writable(paths)?;
     let target = resolve_target(name)?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)
