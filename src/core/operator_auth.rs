@@ -106,6 +106,15 @@ mod unix_pam {
 
     const RTLD_NOW: c_int = 2;
     const PAM_SUCCESS: c_int = 0;
+    const PAM_SERVICE_ERR: c_int = 3;
+    const PAM_SYSTEM_ERR: c_int = 4;
+    const PAM_PERM_DENIED: c_int = 6;
+    const PAM_AUTH_ERR: c_int = 7;
+    const PAM_CRED_INSUFFICIENT: c_int = 8;
+    const PAM_AUTHINFO_UNAVAIL: c_int = 9;
+    const PAM_USER_UNKNOWN: c_int = 10;
+    const PAM_MAXTRIES: c_int = 11;
+    const PAM_ABORT: c_int = 26;
     const PAM_CONV_ERR: c_int = 19;
     const PAM_BUF_ERR: c_int = 5;
     const PAM_PROMPT_ECHO_OFF: c_int = 1;
@@ -184,6 +193,7 @@ mod unix_pam {
     ) -> c_int;
     type PamAuthenticate = unsafe extern "C" fn(handle: *mut c_void, flags: c_int) -> c_int;
     type PamEnd = unsafe extern "C" fn(handle: *mut c_void, status: c_int) -> c_int;
+    type PamStrError = unsafe extern "C" fn(handle: *mut c_void, status: c_int) -> *const c_char;
 
     struct AuthContext {
         username: String,
@@ -244,6 +254,52 @@ mod unix_pam {
             }
             true
         }
+    }
+
+    pub(super) fn pam_service_candidates() -> Vec<&'static str> {
+        let mut services = Vec::new();
+        for service in ["tixsec", "sudo", "su", "login", "other"] {
+            if std::path::Path::new("/etc/pam.d").join(service).is_file() {
+                services.push(service);
+            }
+        }
+        if services.is_empty() {
+            services.push("login");
+        }
+        services
+    }
+
+    fn pam_error_description(status: c_int) -> &'static str {
+        match status {
+            PAM_SERVICE_ERR => "PAM service is not configured or is invalid",
+            PAM_SYSTEM_ERR => "PAM reported a system error",
+            PAM_PERM_DENIED => "PAM denied permission for authentication",
+            PAM_AUTH_ERR => "the operating system rejected the password",
+            PAM_CRED_INSUFFICIENT => "the operating system has insufficient credentials",
+            PAM_AUTHINFO_UNAVAIL => "authentication information is unavailable",
+            PAM_USER_UNKNOWN => "the operating system does not recognize the account",
+            PAM_MAXTRIES => "the maximum number of authentication attempts was reached",
+            PAM_ABORT => "PAM aborted the authentication request",
+            PAM_CONV_ERR => "PAM could not complete the credential conversation",
+            _ => "PAM returned an unrecognized authentication error",
+        }
+    }
+
+    unsafe fn pam_error_text(
+        pam_strerror: Option<PamStrError>,
+        handle: *mut c_void,
+        status: c_int,
+    ) -> String {
+        if let Some(pam_strerror) = pam_strerror {
+            let message = pam_strerror(handle, status);
+            if !message.is_null() {
+                let text = std::ffi::CStr::from_ptr(message).to_string_lossy();
+                if !text.trim().is_empty() {
+                    return text.into_owned();
+                }
+            }
+        }
+        pam_error_description(status).to_owned()
     }
 
     pub fn read_password_hidden(prompt: &str) -> Result<String> {
@@ -320,8 +376,6 @@ mod unix_pam {
     }
 
     pub fn authenticate_pam(account: &str, password: &str) -> Result<()> {
-        let service =
-            CString::new("tixsec").map_err(|_| Error::lifecycle("invalid PAM service"))?;
         let user = CString::new(account)
             .map_err(|_| Error::invalid_argument("account name contains invalid characters"))?;
         let mut context = AuthContext {
@@ -340,6 +394,7 @@ mod unix_pam {
             let pam_start_symbol = dlsym(library, c"pam_start".as_ptr());
             let pam_authenticate_symbol = dlsym(library, c"pam_authenticate".as_ptr());
             let pam_end_symbol = dlsym(library, c"pam_end".as_ptr());
+            let pam_strerror_symbol = dlsym(library, c"pam_strerror".as_ptr());
             if pam_start_symbol.is_null()
                 || pam_authenticate_symbol.is_null()
                 || pam_end_symbol.is_null()
@@ -352,29 +407,60 @@ mod unix_pam {
             let pam_start: PamStart = std::mem::transmute(pam_start_symbol);
             let pam_authenticate: PamAuthenticate = std::mem::transmute(pam_authenticate_symbol);
             let pam_end: PamEnd = std::mem::transmute(pam_end_symbol);
+            let pam_strerror = if pam_strerror_symbol.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute::<*mut c_void, PamStrError>(
+                    pam_strerror_symbol,
+                ))
+            };
             let conversation = PamConv {
                 conv: Some(conversation),
                 appdata_ptr: &mut context as *mut AuthContext as *mut c_void,
             };
-            let mut handle: *mut c_void = ptr::null_mut();
-            let start_status =
-                pam_start(service.as_ptr(), user.as_ptr(), &conversation, &mut handle);
-            if start_status != PAM_SUCCESS {
+            let mut attempted = Vec::new();
+            for service_name in pam_service_candidates() {
+                let service = CString::new(service_name)
+                    .map_err(|_| Error::lifecycle("invalid PAM service name"))?;
+                let mut handle: *mut c_void = ptr::null_mut();
+                let start_status =
+                    pam_start(service.as_ptr(), user.as_ptr(), &conversation, &mut handle);
+                if start_status != PAM_SUCCESS {
+                    let detail = pam_error_text(pam_strerror, handle, start_status);
+                    if !handle.is_null() {
+                        let _ = pam_end(handle, start_status);
+                    }
+                    if matches!(start_status, PAM_SERVICE_ERR | PAM_SYSTEM_ERR) {
+                        attempted.push(format!("{service_name}: {detail}"));
+                        continue;
+                    }
+                    let _ = dlclose(library);
+                    return Err(Error::permission(format!(
+                        "PAM could not start authentication for account '{account}' using service '{service_name}': {detail}"
+                    )));
+                }
+                let auth_status = pam_authenticate(handle, 0);
+                let detail = pam_error_text(pam_strerror, handle, auth_status);
+                let _ = pam_end(handle, auth_status);
+                if auth_status == PAM_SUCCESS {
+                    let _ = dlclose(library);
+                    return Ok(());
+                }
+                if matches!(auth_status, PAM_SERVICE_ERR | PAM_SYSTEM_ERR) {
+                    attempted.push(format!("{service_name}: {detail}"));
+                    continue;
+                }
                 let _ = dlclose(library);
                 return Err(Error::permission(format!(
-                    "PAM could not start the authentication conversation (status {start_status})"
+                    "operating-system credential verification failed for account '{account}' using PAM service '{service_name}': {detail} (status {auth_status})"
                 )));
             }
-            let auth_status = pam_authenticate(handle, 0);
-            let _ = pam_end(handle, auth_status);
             let _ = dlclose(library);
-            if auth_status != PAM_SUCCESS {
-                return Err(Error::permission(
-                    "operating-system credential verification failed",
-                ));
-            }
+            return Err(Error::permission(format!(
+                "no usable PAM authentication service is configured; tried {}",
+                attempted.join("; ")
+            )));
         }
-        Ok(())
     }
 }
 
@@ -395,5 +481,20 @@ mod tests {
     #[test]
     fn pam_library_probe_is_truthful() {
         let _ = pam_library_available();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pam_service_candidates_include_standard_os_service() {
+        let candidates = unix_pam::pam_service_candidates();
+        assert!(
+            candidates.len() > 1,
+            "standard OS PAM fallback services must be available"
+        );
+        if std::path::Path::new("/etc/pam.d/tixsec").is_file() {
+            assert_eq!(candidates.first().copied(), Some("tixsec"));
+        } else {
+            assert!(!candidates.contains(&"tixsec"));
+        }
     }
 }

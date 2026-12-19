@@ -981,7 +981,7 @@ fn real_process_lifecycle_changes_are_persisted_with_stable_identity() {
     assert_success(
         &state,
         &["history", "10"],
-        &["Activity history:", "Process started", "/bin/sleep"],
+        &["| Record", "| Action", "Process started", "/bin/sleep"],
     );
     assert_success(
         &state,

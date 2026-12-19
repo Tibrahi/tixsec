@@ -333,7 +333,7 @@ The terminal dashboard shows the computer name, protection state, engine state, 
 ## History and investigation commands
 
 ```bash
-tixsec history [count]       # Detailed plain-language action history
+tixsec history [count]       # Full terminal table of recorded actions
 tixsec activity [count]      # Short recent activity
 tixsec alerts [count]        # Security alerts
 tixsec incidents             # Incident list
@@ -345,6 +345,9 @@ tixsec incident close <id>
 tixsec incident reopen <id>
 tixsec correlations [count]  # Related activity links
 ```
+
+`tixsec history 2` prints a complete table with the requested rows. The table adapts to the
+terminal width and wraps long values instead of hiding details.
 
 ### Category-specific history
 

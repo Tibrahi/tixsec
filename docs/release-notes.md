@@ -1,3 +1,19 @@
+# TIXSEC 0.1.13 Release Notes
+
+## PAM authentication reliability and terminal history table
+
+- Operator authentication now uses an installed OS PAM service instead of assuming a
+  `/etc/pam.d/tixsec` file exists. It checks for `tixsec` first when configured, then falls back
+  to standard services such as `sudo`, `su`, and `login`.
+- PAM failures now report the account, selected service, exact PAM message, and status code
+  instead of the generic `operating-system credential verification failed` text.
+- This fixes every command using native owner/operator authentication, including
+  `tixsec operator verify`, protected-folder delete/unlock, network block/unblock, and
+  process containment/release when operator authentication is enabled.
+- `tixsec history N` now renders one complete width-aware terminal table with Record, Time,
+  Action, Who/Where, and Result columns; wider terminals add separate Type, Who, and Where
+  columns.
+
 # TIXSEC 0.1.12 Release Notes
 
 ## Action-only history and truthful overview charts

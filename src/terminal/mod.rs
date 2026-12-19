@@ -2405,11 +2405,135 @@ fn print_history(count: usize) -> Result<()> {
         println!("No activity history recorded yet.");
         return Ok(());
     }
-    println!("Activity history:");
-    for record in &records {
-        print_event_record(record, true);
-    }
+    print_history_table(&records);
     Ok(())
+}
+
+fn history_table_columns(width: usize) -> Vec<(&'static str, usize)> {
+    let width = width.max(72);
+    if width >= 120 {
+        let flexible = width.saturating_sub(18 + 7 + 8 + 10);
+        let action = (flexible * 28) / 100;
+        let kind = (flexible * 16) / 100;
+        let who = (flexible * 18) / 100;
+        let location = flexible.saturating_sub(action + kind + who).max(12);
+        vec![
+            ("Record", 7),
+            ("Time", 8),
+            ("Action", action.max(16)),
+            ("Type", kind.max(12)),
+            ("Who", who.max(10)),
+            ("Where", location),
+            ("Result", 10),
+        ]
+    } else if width >= 96 {
+        let flexible = width.saturating_sub(15 + 7 + 8 + 10);
+        let action = (flexible * 34) / 100;
+        let who = (flexible * 24) / 100;
+        let location = flexible.saturating_sub(action + who).max(12);
+        vec![
+            ("Record", 7),
+            ("Time", 8),
+            ("Action", action.max(16)),
+            ("Who", who.max(10)),
+            ("Where", location),
+            ("Result", 10),
+        ]
+    } else {
+        let flexible = width.saturating_sub(12 + 7 + 8 + 9);
+        let action = ((flexible * 42) / 100).max(14);
+        let who_where = flexible.saturating_sub(action).max(14);
+        vec![
+            ("Record", 7),
+            ("Time", 8),
+            ("Action", action),
+            ("Who / Where", who_where),
+            ("Result", 9),
+        ]
+    }
+}
+
+fn print_history_table(records: &[EventRecord]) {
+    let columns = history_table_columns(terminal_width());
+    let widths = columns.iter().map(|(_, width)| *width).collect::<Vec<_>>();
+    let headers = columns
+        .iter()
+        .map(|(header, _)| (*header).to_owned())
+        .collect::<Vec<_>>();
+    print_history_border(&widths);
+    print_history_row(&headers, &widths);
+    print_history_border(&widths);
+    for record in records {
+        let title = event_title(&record.category, &record.operation, &record.result);
+        let category = category_label(&record.category);
+        let actor = actor_label(&record.actor);
+        let location = resource_label(&record.category, &record.resource);
+        let result = if record.category == "correlation" {
+            confidence_label(&record.result)
+        } else {
+            result_label(&record.result)
+        };
+        let cells = if columns.len() == 5 {
+            vec![
+                format!("#{}", record.sequence),
+                crate::core::time::format_local_time(record.collected_unix),
+                format!("{title} [{category}]"),
+                format!("{actor} | {location}"),
+                result,
+            ]
+        } else if columns.len() == 6 {
+            vec![
+                format!("#{}", record.sequence),
+                crate::core::time::format_local_time(record.collected_unix),
+                title,
+                actor,
+                location,
+                result,
+            ]
+        } else {
+            vec![
+                format!("#{}", record.sequence),
+                crate::core::time::format_local_time(record.collected_unix),
+                title,
+                category,
+                actor,
+                location,
+                result,
+            ]
+        };
+        print_history_row(&cells, &widths);
+        print_history_border(&widths);
+    }
+}
+
+fn print_history_border(widths: &[usize]) {
+    print!("+");
+    for width in widths {
+        print!("{}+", "-".repeat(width + 2));
+    }
+    println!();
+}
+
+fn print_history_row(cells: &[String], widths: &[usize]) {
+    let wrapped = cells
+        .iter()
+        .zip(widths.iter())
+        .map(|(cell, width)| wrap_line(cell, *width))
+        .collect::<Vec<_>>();
+    let height = wrapped.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    for line_index in 0..height {
+        print!("|");
+        for (column, width) in widths.iter().enumerate() {
+            let value = wrapped
+                .get(column)
+                .and_then(|lines| lines.get(line_index))
+                .map(String::as_str)
+                .unwrap_or("");
+            let padding = width.saturating_sub(value.chars().count());
+            print!(" {value}{} |", " ".repeat(padding));
+        }
+        println!();
+    }
 }
 
 fn print_event_record(record: &EventRecord, detailed: bool) {
@@ -3178,7 +3302,7 @@ fn print_config(config: &Config) {
 
 #[cfg(test)]
 mod tests {
-    use super::deletion_confirmation_matches;
+    use super::{deletion_confirmation_matches, history_table_columns};
 
     #[test]
     fn deletion_requires_the_exact_folder_phrase() {
@@ -3195,6 +3319,20 @@ mod tests {
             "delete file finance"
         ));
         assert!(!deletion_confirmation_matches("finance", "delete folder"));
+    }
+
+    #[test]
+    fn history_table_columns_fit_the_terminal_width() {
+        for width in [72, 80, 96, 120, 160] {
+            let columns = history_table_columns(width);
+            let content: usize = columns.iter().map(|(_, column_width)| *column_width).sum();
+            let separators = (columns.len().saturating_sub(1)) * 3;
+            assert!(
+                content + separators <= width,
+                "columns for width {width} exceed terminal width: {}",
+                content + separators
+            );
+        }
     }
 }
 
